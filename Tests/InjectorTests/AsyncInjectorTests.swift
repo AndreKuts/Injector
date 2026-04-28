@@ -92,4 +92,22 @@ struct AsyncInjectorTests {
 
         #expect(resolved == nil)
     }
+
+    @Test
+    func extractOptionalViaFactory() async {
+        let injector: any AsyncInjector = AsyncDependencyInjector()
+        await injector.inject(for: .factory) { _ in AsyncMockService() }
+        let resolved = await injector.extractOptional(from: .factory) as AsyncMockService?
+
+        #expect(resolved != nil)
+    }
+
+    @Test
+    func extractOptionalViaBothFallsBackToFactory() async {
+        let injector: any AsyncInjector = AsyncDependencyInjector()
+        await injector.inject(for: .factory) { _ in AsyncMockService() }
+        let resolved = await injector.extractOptional(from: .both) as AsyncMockService?
+
+        #expect(resolved != nil)
+    }
 }

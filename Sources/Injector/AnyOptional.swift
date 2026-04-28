@@ -27,6 +27,11 @@ public protocol AnyOptional {
     ///
     /// For example, if the type is `Int?`, this will return `Int.self`.
     static func wrappedType() -> Any.Type
+
+    /// Returns `Optional.none` of the conforming type boxed as `Any`.
+    ///
+    /// Used internally to produce a typed nil when the concrete Optional type is only known at runtime.
+    static func nilValueAsAny() -> Any
 }
 
 
@@ -34,5 +39,10 @@ extension Optional: AnyOptional {
 
     public static func wrappedType() -> Any.Type {
         Wrapped.self
+    }
+
+    public static func nilValueAsAny() -> Any {
+        let value: Self = .none
+        return value as Any
     }
 }

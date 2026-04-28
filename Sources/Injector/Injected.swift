@@ -54,9 +54,14 @@ public struct Injected<T> {
                 if let value {
                     cached = value
                     return value
-                } else {
-                    fatalError("Failed to resolve optional dependency of type \(T.self) using \(injectType)")
                 }
+
+                // Dependency not registered — return nil as T without caching,
+                // so a later registration is picked up on the next access.
+                if let nilValue = (T.self as? AnyOptional.Type)?.nilValueAsAny() as? T {
+                    return nilValue
+                }
+                preconditionFailure("Injector: unexpected failure constructing nil for \(T.self)")
             }
 
             // Default type handling

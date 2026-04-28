@@ -33,15 +33,14 @@ public final class LockedValueBox<Value>: @unchecked Sendable {
     /// Stores or replaces the value.
     public func register(_ newValue: Value) {
         lock.lock()
+        defer { lock.unlock() }
         value = newValue
-        lock.unlock()
     }
 
     /// Retrieves the current value.
     public func resolve() -> Value? {
         lock.lock()
-        let current = value
-        lock.unlock()
-        return current
+        defer { lock.unlock() }
+        return value
     }
 }

@@ -23,7 +23,7 @@
 
 /**
  `AsyncInjector` defines an interface for asynchronous dependency injection using Swift's `actor` model.
- 
+
  This protocol enables safe injection, ejection, and retrieval of dependencies in concurrency contexts.
  */
 public protocol AsyncInjector: AnyObject {
@@ -35,7 +35,7 @@ public protocol AsyncInjector: AnyObject {
      - injectType: The strategy to use (e.g. `.singleton`, `.factory`, or `.both`).
      - builder: A closure that builds and returns the dependency instance.
      */
-    func inject<T>(for injectType: InjectingType, typeBuilder builder: @escaping (any AsyncInjector) -> T) async
+    func inject<T>(for injectType: InjectingType, typeBuilder builder: @escaping @Sendable (any AsyncInjector) -> T) async
 
     /**
      Asynchronously removes a dependency from the internal state.
@@ -57,7 +57,6 @@ public protocol AsyncInjector: AnyObject {
 
     /**
      Asynchronously attempts to retrieve a dependency of the specified type, or throws if not found.
-     
      - Parameter injectType: The strategy to use for lookup.
      - Returns: The resolved dependency instance.
      - Throws: `InjectorError.typeNotFound` if the dependency is not registered.
@@ -76,147 +75,102 @@ public protocol AsyncInjector: AnyObject {
 }
 
 
-public actor AsyncDependencyInjector: @preconcurrency AsyncInjector {
+public extension AsyncInjector {
 
-    private var singletons: [ObjectIdentifier: Any] = [:]
-    private var factories: [ObjectIdentifier: Any] = [:]
+    /**
+     Extracts a dependency from the injector's state using the `.both` strategy.
 
-    public init() { }
-
+     - Returns: The extracted dependency of type `T`.
+     */
     func extract<T>() async -> T {
         await extract(from: .both)
     }
+}
 
-    public func inject<T>(for injectType: InjectingType, typeBuilder builder: @escaping (any AsyncInjector) -> T) async {
+
+public actor AsyncDependencyInjector: AsyncInjector {
+
+    // Factories stored as @Sendable (any AsyncInjector) -> Any so they can be retrieved
+    // uniformly without knowing the concrete return type at the call site — required for
+    // extractOptional<T> when T is Optional<Wrapped>.
+    private typealias AnyFactory = @Sendable (any AsyncInjector) -> Any
+
+    private var singletons: [ObjectIdentifier: Any] = [:]
+    private var factories: [ObjectIdentifier: AnyFactory] = [:]
+
+    public init() { }
+
+    public func inject<T>(for injectType: InjectingType, typeBuilder builder: @escaping @Sendable (any AsyncInjector) -> T) async {
+        let key = ObjectIdentifier(T.self)
+        let anyBuilder: AnyFactory = { builder($0) }
         switch injectType {
-
         case .singleton:
-            singletons[ObjectIdentifier(T.self)] = builder(self)
-
+            singletons[key] = builder(self)
         case .factory:
-            factories[ObjectIdentifier(T.self)] = builder
-
+            factories[key] = anyBuilder
         case .both:
-            singletons[ObjectIdentifier(T.self)] = builder(self)
-            factories[ObjectIdentifier(T.self)] = builder
+            singletons[key] = builder(self)
+            factories[key] = anyBuilder
         }
     }
 
     public func eject<T>(type: T.Type, from injectType: InjectingType) async {
+        let key = ObjectIdentifier(T.self)
         switch injectType {
-
-        case .singleton:
-            singletons.removeValue(forKey: ObjectIdentifier(T.self))
-
-        case .factory:
-            factories.removeValue(forKey: ObjectIdentifier(T.self))
-
+        case .singleton: singletons.removeValue(forKey: key)
+        case .factory:   factories.removeValue(forKey: key)
         case .both:
-            singletons.removeValue(forKey: ObjectIdentifier(T.self))
-            factories.removeValue(forKey: ObjectIdentifier(T.self))
-        }
-    }
-
-    public func extract<T>(from injectType: InjectingType) async -> T {
-        switch injectType {
-        case .singleton:
-            if let singleton = singletons[ObjectIdentifier(T.self)] as? T {
-                return singleton
-            } else {
-                fatalError("Error: Unable to extract type as a singleton for an unregistered type: \(T.self)")
-            }
-
-        case .factory:
-            if let factory = factories[ObjectIdentifier(T.self)] as? (any AsyncInjector) -> T {
-                return factory(self)
-            } else {
-                fatalError("Error: Unable to extract type as a factory for an unregistered type: \(T.self)")
-            }
-
-        case .both:
-            if let singleton = singletons[ObjectIdentifier(T.self)] as? T {
-                return singleton
-            } else if let factory = factories[ObjectIdentifier(T.self)] as? (any AsyncInjector) -> T {
-                return factory(self)
-            } else {
-                fatalError("Error: Unable to extract type as a singleton or factory for an unregistered type: \(T.self)")
-            }
-        }
-    }
-
-    public func extractThrows<T>(from injectType: InjectingType) async throws -> T {
-        switch injectType {
-        case .singleton:
-            if let singleton = singletons[ObjectIdentifier(T.self)] as? T {
-                return singleton
-            } else {
-                throw InjectorError.typeNotFound(message: "Error: Unable to extract type as a singleton for an unregistered type: \(T.self)")
-            }
-
-        case .factory:
-            if let factory = factories[ObjectIdentifier(T.self)] as? (any AsyncInjector) -> T {
-                return factory(self)
-            } else {
-                throw InjectorError.typeNotFound(message: "Error: Unable to extract type as a factory for an unregistered type: \(T.self)")
-            }
-
-        case .both:
-            if let singleton = singletons[ObjectIdentifier(T.self)] as? T {
-                return singleton
-            } else if let factory = factories[ObjectIdentifier(T.self)] as? (any AsyncInjector) -> T {
-                return factory(self)
-            } else {
-                throw InjectorError.typeNotFound(message: "Error: Unable to extract type as a singleton or factory for an unregistered type: \(T.self)")
-            }
+            singletons.removeValue(forKey: key)
+            factories.removeValue(forKey: key)
         }
     }
 
     public func extractOptional<T>(from injectType: InjectingType) async -> T? {
-
+        // For Optional<Wrapped>, use the Wrapped key so @Injected var x: MyType? resolves
+        // a registration made under MyType. Swift's as? handles the promotion automatically.
+        let key: ObjectIdentifier
         if let optionalType = T.self as? AnyOptional.Type {
-
-            let wrappedType = optionalType.wrappedType()
-            let key = ObjectIdentifier(wrappedType)
-
-            let value: Any? = {
-                switch injectType {
-                case .singleton:
-                    return singletons[key]
-                case .factory:
-                    return (factories[key] as? (any AsyncInjector) -> Any)?(self)
-                case .both:
-                    return singletons[key] ?? (factories[key] as? (any AsyncInjector) -> Any)?(self)
-                }
-            }()
-
-            if let casted = value {
-                return casted as? T
-            }
-
+            key = ObjectIdentifier(optionalType.wrappedType())
         } else {
-
-            let key = ObjectIdentifier(T.self)
-
-            switch injectType {
-            case .singleton:
-                if let value = singletons[key] as? T {
-                    return value
-                }
-
-            case .factory:
-                if let factory = factories[key] as? (any AsyncInjector) -> T {
-                    return factory(self)
-                }
-
-            case .both:
-                if let value = singletons[key] as? T {
-                    return value
-                } else if let factory = factories[key] as? (any AsyncInjector) -> T {
-                    return factory(self)
-                }
-            }
+            key = ObjectIdentifier(T.self)
         }
 
-        return nil
+        switch injectType {
+        case .singleton:
+            return singletons[key] as? T
+        case .factory:
+            return factories[key]?(self) as? T
+        case .both:
+            if let value = singletons[key] as? T { return value }
+            return factories[key]?(self) as? T
+        }
+    }
+
+    public func extractThrows<T>(from injectType: InjectingType) async throws -> T {
+        let key = ObjectIdentifier(T.self)
+        switch injectType {
+        case .singleton:
+            if let value = singletons[key] as? T { return value }
+        case .factory:
+            if let value = factories[key]?(self) as? T { return value }
+        case .both:
+            if let value = singletons[key] as? T { return value }
+            if let value = factories[key]?(self) as? T { return value }
+        }
+        throw InjectorError.typeNotFound(message: "Injector: Unable to extract \(T.self) as \(injectType). Make sure it is registered.")
+    }
+
+    public func extract<T>(from injectType: InjectingType) async -> T {
+        let key = ObjectIdentifier(T.self)
+        switch injectType {
+        case .singleton:
+            if let value = singletons[key] as? T { return value }
+        case .factory:
+            if let value = factories[key]?(self) as? T { return value }
+        case .both:
+            if let value = singletons[key] as? T { return value }
+            if let value = factories[key]?(self) as? T { return value }
+        }
+        preconditionFailure("Injector: Unable to extract \(T.self) as \(injectType). Make sure it's registered.")
     }
 }

@@ -109,4 +109,47 @@ struct InjectorTests {
         #expect(singletonValue != nil)
         #expect(throws: InjectorError.self) { _ = try injector.extractThrows(from: .factory) as TestService }
     }
+
+    @Test
+    func extractOptionalReturnsNilForMissingDependency() {
+        let injector: any Injector = DependencyInjector()
+        let result = injector.extractOptional(from: .singleton) as TestService?
+
+        #expect(result == nil)
+    }
+
+    @Test
+    func extractOptionalViaFactory() {
+        let injector: any Injector = DependencyInjector()
+        injector.inject(for: .factory) { _ in TestService(id: .init()) }
+        let result = injector.extractOptional(from: .factory) as TestService?
+
+        #expect(result != nil)
+    }
+
+    @Test
+    func extractOptionalViaBothFallsBackToFactory() {
+        let injector: any Injector = DependencyInjector()
+        injector.inject(for: .factory) { _ in TestService(id: .init()) }
+        let result = injector.extractOptional(from: .both) as TestService?
+
+        #expect(result != nil)
+    }
+
+    @Test
+    func concurrentInjectAndExtract() async {
+        let injector = DependencyInjector()
+        injector.inject(for: .singleton) { _ in TestService(id: .init()) }
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<1_000 {
+                group.addTask {
+                    let _: TestService = injector.extract(from: .singleton)
+                }
+                group.addTask {
+                    injector.inject(for: .singleton) { _ in TestService(id: .init()) }
+                }
+            }
+        }
+    }
 }
