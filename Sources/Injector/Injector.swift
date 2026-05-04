@@ -105,7 +105,8 @@ open class DependencyInjector: Injector {
     public init() {}
 
     public func inject<T>(for injectType: InjectingType, typeBuilder builder: @escaping (any Injector) -> T) {
-        let key = ObjectIdentifier(T.self)
+        let baseType = (T.self as? AnyOptional.Type)?.baseType() ?? T.self
+        let key = ObjectIdentifier(baseType)
         // Wrap the typed builder in an Any-returning closure so all factories share
         // the same storable type, enabling retrieval without knowing T at the call site.
         let anyBuilder: AnyFactory = { builder($0) }
@@ -125,7 +126,8 @@ open class DependencyInjector: Injector {
     }
 
     public func eject<T>(type: T.Type, from injectType: InjectingType) {
-        let key = ObjectIdentifier(T.self)
+        let baseType = (T.self as? AnyOptional.Type)?.baseType() ?? T.self
+        let key = ObjectIdentifier(baseType)
         queue.sync(flags: .barrier) {
             switch injectType {
             case .singleton: singletons.removeValue(forKey: key)
@@ -143,7 +145,7 @@ open class DependencyInjector: Injector {
         // Swift's as? cast handles the non-optional → Optional promotion automatically.
         let key: ObjectIdentifier
         if let optionalType = T.self as? AnyOptional.Type {
-            key = ObjectIdentifier(optionalType.wrappedType())
+            key = ObjectIdentifier(optionalType.baseType())
         } else {
             key = ObjectIdentifier(T.self)
         }
@@ -156,12 +158,15 @@ open class DependencyInjector: Injector {
 
         switch injectType {
         case .singleton:
-            return rawSingleton as? T
+            guard let raw = rawSingleton else { return nil }
+            return raw as? T
         case .factory:
-            return rawFactory?(self) as? T
+            guard let factory = rawFactory else { return nil }
+            return factory(self) as? T
         case .both:
-            if let value = rawSingleton as? T { return value }
-            return rawFactory?(self) as? T
+            if let raw = rawSingleton, let value = raw as? T { return value }
+            guard let factory = rawFactory else { return nil }
+            return factory(self) as? T
         }
     }
 

@@ -35,6 +35,20 @@ public protocol AnyOptional {
 }
 
 
+extension AnyOptional {
+
+    /// Recursively unwraps Optional layers to return the underlying concrete type.
+    /// For `MyService???`, returns `MyService.self`.
+    static func baseType() -> Any.Type {
+        var type: Any.Type = wrappedType()
+        while let optional = type as? AnyOptional.Type {
+            type = optional.wrappedType()
+        }
+        return type
+    }
+}
+
+
 extension Optional: AnyOptional {
 
     public static func wrappedType() -> Any.Type {

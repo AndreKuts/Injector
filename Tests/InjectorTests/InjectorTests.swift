@@ -137,6 +137,53 @@ struct InjectorTests {
     }
 
     @Test
+    func extractDoubleOptionalReturnsValueWhenRegistered() {
+        let injector: any Injector = DependencyInjector()
+        injector.inject(for: .singleton) { _ in TestService(id: .init()) }
+        let result = injector.extractOptional(from: .singleton) as TestService??
+
+        #expect(result != nil)
+        #expect(result! != nil)
+    }
+
+    @Test
+    func extractDoubleOptionalReturnsNilWhenNotRegistered() {
+        let injector: any Injector = DependencyInjector()
+        let result = injector.extractOptional(from: .singleton) as TestService??
+
+        #expect(result == nil)
+    }
+
+    @Test
+    func injectTripleOptionalResolvesAsPlain() {
+        let injector: any Injector = DependencyInjector()
+        injector.inject(for: .factory) { _ in TestService(id: .init()) as TestService??? }
+        let result: TestService = injector.extract(from: .factory)
+
+        #expect(result.id != UUID())
+    }
+
+    @Test
+    func injectTripleOptionalResolvesAsSingleOptional() {
+        let injector: any Injector = DependencyInjector()
+        injector.inject(for: .factory) { _ in TestService(id: .init()) as TestService??? }
+        let result = injector.extractOptional(from: .factory) as TestService?
+
+        #expect(result != nil)
+    }
+
+    @Test
+    func injectTripleOptionalResolvesAsTripleOptional() {
+        let injector: any Injector = DependencyInjector()
+        injector.inject(for: .factory) { _ in TestService(id: .init()) as TestService??? }
+        let result = injector.extractOptional(from: .factory) as TestService???
+
+        #expect(result != nil)
+        #expect(result! != nil)
+        #expect(result!! != nil)
+    }
+
+    @Test
     func concurrentInjectAndExtract() async {
         let injector = DependencyInjector()
         injector.inject(for: .singleton) { _ in TestService(id: .init()) }

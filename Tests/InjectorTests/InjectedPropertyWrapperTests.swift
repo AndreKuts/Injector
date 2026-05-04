@@ -54,6 +54,57 @@ struct RegistryDependentTests {
 
 			#expect(service == nil)
 		}
+
+		@Test
+		func resolvesDoublyNestedOptionalValue() {
+
+			@Injected var service: MockService??
+
+			let injector = DependencyInjector()
+			injector.inject(for: .both) { _ in MockService() }
+			InjectorRegistry.register(injector)
+
+			#expect(service != nil)
+			#expect(service! != nil)
+		}
+
+		@Test
+		func injectTripleOptionalResolvesAsPlain() {
+
+			@Injected var service: MockService
+
+			let injector = DependencyInjector()
+			injector.inject(for: .both) { _ in MockService() as MockService??? }
+			InjectorRegistry.register(injector)
+
+			#expect(service == MockService())
+		}
+
+		@Test
+		func injectTripleOptionalResolvesAsSingleOptional() {
+
+			@Injected var service: MockService?
+
+			let injector = DependencyInjector()
+			injector.inject(for: .both) { _ in MockService() as MockService??? }
+			InjectorRegistry.register(injector)
+
+			#expect(service != nil)
+		}
+
+		@Test
+		func injectTripleOptionalResolvesAsTripleOptional() {
+
+			@Injected var service: MockService???
+
+			let injector = DependencyInjector()
+			injector.inject(for: .both) { _ in MockService() as MockService??? }
+			InjectorRegistry.register(injector)
+
+			#expect(service != nil)
+			#expect(service! != nil)
+			#expect(service!! != nil)
+		}
 	}
 	
 	@Suite

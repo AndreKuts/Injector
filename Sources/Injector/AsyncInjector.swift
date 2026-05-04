@@ -101,7 +101,8 @@ public actor AsyncDependencyInjector: AsyncInjector {
     public init() { }
 
     public func inject<T>(for injectType: InjectingType, typeBuilder builder: @escaping @Sendable (any AsyncInjector) -> T) async {
-        let key = ObjectIdentifier(T.self)
+        let baseType = (T.self as? AnyOptional.Type)?.baseType() ?? T.self
+        let key = ObjectIdentifier(baseType)
         let anyBuilder: AnyFactory = { builder($0) }
         switch injectType {
         case .singleton:
@@ -115,7 +116,8 @@ public actor AsyncDependencyInjector: AsyncInjector {
     }
 
     public func eject<T>(type: T.Type, from injectType: InjectingType) async {
-        let key = ObjectIdentifier(T.self)
+        let baseType = (T.self as? AnyOptional.Type)?.baseType() ?? T.self
+        let key = ObjectIdentifier(baseType)
         switch injectType {
         case .singleton: singletons.removeValue(forKey: key)
         case .factory:   factories.removeValue(forKey: key)
@@ -130,19 +132,22 @@ public actor AsyncDependencyInjector: AsyncInjector {
         // a registration made under MyType. Swift's as? handles the promotion automatically.
         let key: ObjectIdentifier
         if let optionalType = T.self as? AnyOptional.Type {
-            key = ObjectIdentifier(optionalType.wrappedType())
+            key = ObjectIdentifier(optionalType.baseType())
         } else {
             key = ObjectIdentifier(T.self)
         }
 
         switch injectType {
         case .singleton:
-            return singletons[key] as? T
+            guard let raw = singletons[key] else { return nil }
+            return raw as? T
         case .factory:
-            return factories[key]?(self) as? T
+            guard let factory = factories[key] else { return nil }
+            return factory(self) as? T
         case .both:
-            if let value = singletons[key] as? T { return value }
-            return factories[key]?(self) as? T
+            if let raw = singletons[key], let value = raw as? T { return value }
+            guard let factory = factories[key] else { return nil }
+            return factory(self) as? T
         }
     }
 

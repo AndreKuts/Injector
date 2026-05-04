@@ -110,4 +110,51 @@ struct AsyncInjectorTests {
 
         #expect(resolved != nil)
     }
+
+    @Test
+    func extractDoubleOptionalReturnsValueWhenRegistered() async {
+        let injector: any AsyncInjector = AsyncDependencyInjector()
+        await injector.inject(for: .singleton) { _ in AsyncMockService() }
+        let result = await injector.extractOptional(from: .singleton) as AsyncMockService??
+
+        #expect(result != nil)
+        #expect(result! != nil)
+    }
+
+    @Test
+    func extractDoubleOptionalReturnsNilWhenNotRegistered() async {
+        let injector: any AsyncInjector = AsyncDependencyInjector()
+        let result = await injector.extractOptional(from: .singleton) as AsyncMockService??
+
+        #expect(result == nil)
+    }
+
+    @Test
+    func injectTripleOptionalResolvesAsPlain() async {
+        let injector: any AsyncInjector = AsyncDependencyInjector()
+        await injector.inject(for: .factory) { _ in AsyncMockService() as AsyncMockService??? }
+        let result: AsyncMockService = await injector.extract(from: .factory)
+
+        #expect(result.id != UUID())
+    }
+
+    @Test
+    func injectTripleOptionalResolvesAsSingleOptional() async {
+        let injector: any AsyncInjector = AsyncDependencyInjector()
+        await injector.inject(for: .factory) { _ in AsyncMockService() as AsyncMockService??? }
+        let result = await injector.extractOptional(from: .factory) as AsyncMockService?
+
+        #expect(result != nil)
+    }
+
+    @Test
+    func injectTripleOptionalResolvesAsTripleOptional() async {
+        let injector: any AsyncInjector = AsyncDependencyInjector()
+        await injector.inject(for: .factory) { _ in AsyncMockService() as AsyncMockService??? }
+        let result = await injector.extractOptional(from: .factory) as AsyncMockService???
+
+        #expect(result != nil)
+        #expect(result! != nil)
+        #expect(result!! != nil)
+    }
 }
