@@ -92,117 +92,253 @@ public extension Injector {
 
 open class DependencyInjector: Injector {
 
-    // Factories are stored as (any Injector) -> Any so they can be retrieved uniformly
-    // regardless of whether the caller knows the concrete return type at compile time.
-    // This is required for extractOptional<T> when T is Optional<Wrapped> — the factory
-    // was registered under Wrapped's key, not Optional<Wrapped>'s key.
     private typealias AnyFactory = (any Injector) -> Any
 
-    private let queue = DispatchQueue(label: "com.dependencies.injector", attributes: .concurrent)
+    // pthread_rwlock_t gives concurrent reads / exclusive writes with lower overhead
+    // than DispatchQueue.sync, and is available on all supported platforms (iOS 13+).
+    // It must not be copied — safe here because DependencyInjector is a class.
+    private var rwlock = pthread_rwlock_t()
     private var singletons: [ObjectIdentifier: Any] = [:]
     private var factories: [ObjectIdentifier: AnyFactory] = [:]
 
-    public init() {}
+    public init() {
+        pthread_rwlock_init(&rwlock, nil)
+    }
+
+    deinit {
+        pthread_rwlock_destroy(&rwlock)
+    }
 
     public func inject<T>(for injectType: InjectingType, typeBuilder builder: @escaping (any Injector) -> T) {
-        let baseType = (T.self as? AnyOptional.Type)?.baseType() ?? T.self
+        // Normalise to base type so optional-wrapped registrations (T???) share the
+        // same key as plain T and resolve at any @Injected optional depth.
+        let baseType: Any.Type = (T.self as? AnyOptional.Type)?.wrappedType() ?? T.self
         let key = ObjectIdentifier(baseType)
-        // Wrap the typed builder in an Any-returning closure so all factories share
-        // the same storable type, enabling retrieval without knowing T at the call site.
-        let anyBuilder: AnyFactory = { builder($0) }
+
+        // Builder is called outside the barrier to avoid re-entrant deadlocks when
+        // the builder itself calls inject/extract on this injector.
+        let instance: T? = (injectType == .singleton || injectType == .both) ? builder(self) : nil
+
+        // Strip optional wrapping so the stored value is always the concrete base type.
+        // Swift's optional promotion then handles any as? T??? cast at extraction time.
+        let storedValue: Any? = instance.map { value -> Any in
+            if let opt = value as? any AnyOptional {
+                guard let inner = opt.innermostValue else {
+                    preconditionFailure("Injector: singleton builder for \(T.self) produced an all-nil optional — the innermost value must be non-nil")
+                }
+                return inner
+            }
+            return value
+        }
+
+        // Type-erased factory always returns the innermost base value.
+        let typeErasedBuilder: (any Injector) -> Any = { injector in
+            let result = builder(injector)
+            if let opt = result as? any AnyOptional, let inner = opt.innermostValue {
+                return inner
+            }
+            return result
+        }
+
+        pthread_rwlock_wrlock(&rwlock)
+        defer { pthread_rwlock_unlock(&rwlock) }
+
         switch injectType {
         case .singleton:
-            let instance = builder(self)
-            queue.sync(flags: .barrier) { singletons[key] = instance }
-        case .factory:
-            queue.sync(flags: .barrier) { factories[key] = anyBuilder }
-        case .both:
-            let instance = builder(self)
-            queue.sync(flags: .barrier) {
-                singletons[key] = instance
-                factories[key] = anyBuilder
+            guard let stored = storedValue else {
+                preconditionFailure("Injector: singleton builder for \(T.self) returned nil — builders must always produce a value")
             }
+            singletons[key] = stored
+        case .factory:
+            factories[key] = typeErasedBuilder
+        case .both:
+            if let stored = storedValue {
+                singletons[key] = stored
+            } else {
+                preconditionFailure("Injector: singleton builder for \(T.self) returned nil — builders must always produce a value")
+            }
+
+            factories[key] = typeErasedBuilder
         }
     }
 
     public func eject<T>(type: T.Type, from injectType: InjectingType) {
-        let baseType = (T.self as? AnyOptional.Type)?.baseType() ?? T.self
+
+        let baseType: Any.Type = (T.self as? AnyOptional.Type)?.wrappedType() ?? T.self
         let key = ObjectIdentifier(baseType)
-        queue.sync(flags: .barrier) {
-            switch injectType {
-            case .singleton: singletons.removeValue(forKey: key)
-            case .factory:   factories.removeValue(forKey: key)
-            case .both:
-                singletons.removeValue(forKey: key)
-                factories.removeValue(forKey: key)
-            }
+
+        pthread_rwlock_wrlock(&rwlock)
+        defer { pthread_rwlock_unlock(&rwlock) }
+
+        switch injectType {
+        case .singleton:
+            singletons.removeValue(forKey: key)
+        case .factory:
+            factories.removeValue(forKey: key)
+        case .both:
+            singletons.removeValue(forKey: key)
+            factories.removeValue(forKey: key)
         }
     }
 
     public func extractOptional<T>(from injectType: InjectingType) -> T? {
-        // For Optional<Wrapped>, use the Wrapped key — the caller registers MyType,
-        // not Optional<MyType>, and expects @Injected var x: MyType? to resolve it.
-        // Swift's as? cast handles the non-optional → Optional promotion automatically.
-        let key: ObjectIdentifier
+
+        // If T is Optional<Wrapped> (at any depth), resolve using the base Wrapped key.
+        pthread_rwlock_rdlock(&rwlock)
+        defer { pthread_rwlock_unlock(&rwlock) }
+
         if let optionalType = T.self as? AnyOptional.Type {
-            key = ObjectIdentifier(optionalType.baseType())
+
+            let wrappedType = optionalType.wrappedType()
+            let key = ObjectIdentifier(wrappedType)
+            let value: Any? = {
+                switch injectType {
+                case .singleton: return singletons[key]
+                case .factory:   return factories[key].map { factory in
+                    // Invoke factory outside the lock to avoid potential read->write deadlocks.
+                    pthread_rwlock_unlock(&rwlock)
+                    let produced = factory(self)
+                    pthread_rwlock_rdlock(&rwlock)
+                    return produced
+                }
+                case .both:
+                    if let instance = singletons[key] { return instance }
+                    return factories[key].map { factory in
+                        pthread_rwlock_unlock(&rwlock)
+                        let produced = factory(self)
+                        pthread_rwlock_rdlock(&rwlock)
+                        return produced
+                    }
+                }
+            }()
+
+            if let casted = value {
+                return casted as? T
+            }
+
         } else {
-            key = ObjectIdentifier(T.self)
+
+            // Non-optional T: use normalized base key as well to keep behavior consistent.
+            let baseType: Any.Type = (T.self as? AnyOptional.Type)?.wrappedType() ?? T.self
+            let key = ObjectIdentifier(baseType)
+
+            switch injectType {
+            case .singleton:
+                if let instance = singletons[key] as? T { return instance }
+            case .factory:
+                if let factory = factories[key] {
+                    // Call factory outside the lock to avoid potential deadlocks if builder writes.
+                    pthread_rwlock_unlock(&rwlock)
+                    let produced = factory(self)
+                    pthread_rwlock_rdlock(&rwlock)
+                    if let result = produced as? T { return result }
+                }
+            case .both:
+                if let instance = singletons[key] as? T { return instance }
+                if let factory = factories[key] {
+                    pthread_rwlock_unlock(&rwlock)
+                    let produced = factory(self)
+                    pthread_rwlock_rdlock(&rwlock)
+                    if let result = produced as? T { return result }
+                }
+            }
         }
 
-        // Read both values atomically, then invoke any factory outside the lock
-        // to avoid a deadlock if the factory calls back into inject() (which takes a barrier).
-        let (rawSingleton, rawFactory): (Any?, AnyFactory?) = queue.sync {
-            (singletons[key], factories[key])
-        }
-
-        switch injectType {
-        case .singleton:
-            guard let raw = rawSingleton else { return nil }
-            return raw as? T
-        case .factory:
-            guard let factory = rawFactory else { return nil }
-            return factory(self) as? T
-        case .both:
-            if let raw = rawSingleton, let value = raw as? T { return value }
-            guard let factory = rawFactory else { return nil }
-            return factory(self) as? T
-        }
+        return nil
     }
 
     public func extractThrows<T>(from injectType: InjectingType) throws -> T {
-        let key = ObjectIdentifier(T.self)
-        let (rawSingleton, rawFactory): (Any?, AnyFactory?) = queue.sync {
-            (singletons[key], factories[key])
-        }
 
+        // Normalize to base type to align with registration and optional depth transparency.
+        let baseType: Any.Type = (T.self as? AnyOptional.Type)?.wrappedType() ?? T.self
+        let key = ObjectIdentifier(baseType)
+
+        pthread_rwlock_rdlock(&rwlock)
         switch injectType {
         case .singleton:
-            if let value = rawSingleton as? T { return value }
+            if let instance = singletons[key] as? T {
+                pthread_rwlock_unlock(&rwlock)
+                return instance
+            }
+
+            pthread_rwlock_unlock(&rwlock)
+            throw InjectorError.typeNotFound(message: "Injector: Unable to extract \(T.self) as singleton. Make sure it is registered.")
+
         case .factory:
-            if let value = rawFactory?(self) as? T { return value }
+            if let factory = factories[key] {
+                // Call factory outside the lock
+                pthread_rwlock_unlock(&rwlock)
+                if let result = factory(self) as? T {
+                    return result
+                }
+                throw InjectorError.typeNotFound(message: "Injector: Unable to extract \(T.self) as factory. Make sure it is registered.")
+            }
+
+            pthread_rwlock_unlock(&rwlock)
+            throw InjectorError.typeNotFound(message: "Injector: Unable to extract \(T.self) as factory. Make sure it is registered.")
+
         case .both:
-            if let value = rawSingleton as? T { return value }
-            if let value = rawFactory?(self) as? T { return value }
+            if let instance = singletons[key] as? T {
+                pthread_rwlock_unlock(&rwlock)
+                return instance
+            }
+            if let factory = factories[key] {
+                // Call factory outside the lock
+                pthread_rwlock_unlock(&rwlock)
+                if let result = factory(self) as? T {
+                    return result
+                }
+                throw InjectorError.typeNotFound(message: "Injector: Unable to extract \(T.self) as singleton or factory. Make sure it is registered.")
+            }
+
+            pthread_rwlock_unlock(&rwlock)
+            throw InjectorError.typeNotFound(message: "Injector: Unable to extract \(T.self) as singleton or factory. Make sure it is registered.")
         }
-        throw InjectorError.typeNotFound(message: "Injector: Unable to extract \(T.self) as \(injectType). Make sure it is registered.")
     }
 
     public func extract<T>(from injectType: InjectingType) -> T {
-        let key = ObjectIdentifier(T.self)
-        let (rawSingleton, rawFactory): (Any?, AnyFactory?) = queue.sync {
-            (singletons[key], factories[key])
-        }
 
+        // Normalize to base type to align with registration and optional depth transparency.
+        let baseType: Any.Type = (T.self as? AnyOptional.Type)?.wrappedType() ?? T.self
+        let key = ObjectIdentifier(baseType)
+
+        pthread_rwlock_rdlock(&rwlock)
         switch injectType {
         case .singleton:
-            if let value = rawSingleton as? T { return value }
+            if let instance = singletons[key] as? T {
+                pthread_rwlock_unlock(&rwlock)
+                return instance
+            }
+            pthread_rwlock_unlock(&rwlock)
+            preconditionFailure("Injector: Unable to extract type \(T.self) as singleton. Make sure it's registered.")
+
         case .factory:
-            if let value = rawFactory?(self) as? T { return value }
+            if let factory = factories[key] {
+                // Call factory outside the lock
+                pthread_rwlock_unlock(&rwlock)
+                if let result = factory(self) as? T {
+                    return result
+                }
+                preconditionFailure("Injector: Unable to extract type \(T.self) as factory. Make sure it's registered.")
+            }
+            pthread_rwlock_unlock(&rwlock)
+            preconditionFailure("Injector: Unable to extract type \(T.self) as factory. Make sure it's registered.")
+
         case .both:
-            if let value = rawSingleton as? T { return value }
-            if let value = rawFactory?(self) as? T { return value }
+            if let instance = singletons[key] as? T {
+                pthread_rwlock_unlock(&rwlock)
+                return instance
+            }
+            if let factory = factories[key] {
+                // Call factory outside the lock
+                pthread_rwlock_unlock(&rwlock)
+                if let result = factory(self) as? T {
+                    return result
+                }
+                preconditionFailure("Injector: Unable to extract type \(T.self) as singleton or factory. Make sure it's registered.")
+            }
+            pthread_rwlock_unlock(&rwlock)
+            preconditionFailure("Injector: Unable to extract type \(T.self) as singleton or factory. Make sure it's registered.")
         }
-        preconditionFailure("Injector: Unable to extract type \(T.self) as \(injectType). Make sure it's registered.")
     }
 }

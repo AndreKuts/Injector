@@ -21,17 +21,17 @@
 //  SOFTWARE.
 
 /// A protocol used to identify and inspect `Optional` types at runtime.
-public protocol AnyOptional {
+protocol AnyOptional {
 
-    /// Returns the type that is wrapped by the optional.
+    /// Returns the base (non-optional) type obtained by stripping all optional layers.
     ///
-    /// For example, if the type is `Int?`, this will return `Int.self`.
+    /// For example, `Int??` returns `Int.self`.
     static func wrappedType() -> Any.Type
 
-    /// Returns `Optional.none` of the conforming type boxed as `Any`.
+    /// Returns the innermost non-nil value by recursively unwrapping optional layers.
     ///
-    /// Used internally to produce a typed nil when the concrete Optional type is only known at runtime.
-    static func nilValueAsAny() -> Any
+    /// Returns `nil` if any layer in the chain is `nil`.
+    var innermostValue: Any? { get }
 }
 
 
@@ -51,12 +51,18 @@ extension AnyOptional {
 
 extension Optional: AnyOptional {
 
-    public static func wrappedType() -> Any.Type {
-        Wrapped.self
+    static func wrappedType() -> Any.Type {
+        if let nested = Wrapped.self as? AnyOptional.Type {
+            return nested.wrappedType()
+        }
+        return Wrapped.self
     }
 
-    public static func nilValueAsAny() -> Any {
-        let value: Self = .none
-        return value as Any
+    var innermostValue: Any? {
+        guard let wrapped = self else { return nil }
+        if let nested = wrapped as? any AnyOptional {
+            return nested.innermostValue
+        }
+        return wrapped
     }
 }

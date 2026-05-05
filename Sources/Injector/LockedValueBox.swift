@@ -20,27 +20,32 @@
 //  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //  SOFTWARE.
 
-import Foundation
+import os
 
-/// A thread-safe container for holding a single value using a lock-based synchronization strategy.
+/// A thread-safe container for holding a single value.
+///
+/// Uses `os_unfair_lock` — a low-overhead, non-recursive exclusive lock
+/// that avoids the ObjC overhead of `NSLock`.
 public final class LockedValueBox<Value>: @unchecked Sendable {
 
     private var value: Value?
-    private let lock = NSLock()
+    // os_unfair_lock is a plain value type; it must not be copied, which is
+    // guaranteed here because LockedValueBox is a final class (reference type).
+    private var lock = os_unfair_lock()
 
     public init() {}
 
     /// Stores or replaces the value.
     public func register(_ newValue: Value) {
-        lock.lock()
-        defer { lock.unlock() }
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
         value = newValue
     }
 
     /// Retrieves the current value.
     public func resolve() -> Value? {
-        lock.lock()
-        defer { lock.unlock() }
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
         return value
     }
 }

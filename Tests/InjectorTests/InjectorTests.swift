@@ -199,4 +199,21 @@ struct InjectorTests {
             }
         }
     }
+
+    @Test
+    func extractOptionalReturnsValueForFactory() {
+        let injector: any Injector = DependencyInjector()
+        injector.inject(for: .factory) { _ in TestService(id: .init()) }
+        let result: TestService? = injector.extractOptional(from: .factory)
+
+        #expect(result != nil)
+    }
+
+    @Test
+    func extractOptionalReturnsNilWhenFactoryNotRegistered() {
+        let injector: any Injector = DependencyInjector()
+        let result: TestService? = injector.extractOptional(from: .factory)
+
+        #expect(result == nil)
+    }
 }

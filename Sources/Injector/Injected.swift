@@ -27,11 +27,14 @@
 public struct Injected<T> {
 
     private let injectType: InjectingType
+    // Computed once at init; T is fixed for the lifetime of the wrapper.
+    private let isOptional: Bool
     private var cached: T?
 
     /// Initializes the wrapper with an optional injection strategy. Default is `.both`.
     public init(_ injectType: InjectingType = .both) {
         self.injectType = injectType
+        self.isOptional = T.self is AnyOptional.Type
     }
 
     public var wrappedValue: T {
@@ -43,33 +46,20 @@ public struct Injected<T> {
             }
 
             guard let injector = InjectorRegistry.resolve() else {
-                fatalError("Injector not registered dependency of type \(T.self) using \(injectType) in InjectorRegistry")
+                preconditionFailure("Injector not registered dependency of type \(T.self) using \(injectType) in InjectorRegistry")
             }
 
-            // Handling for optional types
-            if T.self is AnyOptional.Type {
-
-                let value: T? = injector.extractOptional(from: injectType)
-
-                if let value {
-                    cached = value
-                    return value
+            if isOptional {
+                guard let value: T = injector.extractOptional(from: injectType) else {
+                    preconditionFailure("Failed to resolve optional dependency of type \(T.self) using \(injectType)")
                 }
+                cached = value
+                return value
 
-                // Dependency not registered — return nil as T without caching,
-                // so a later registration is picked up on the next access.
-                if let nilValue = (T.self as? AnyOptional.Type)?.nilValueAsAny() as? T {
-                    return nilValue
-                }
-                preconditionFailure("Injector: unexpected failure constructing nil for \(T.self)")
-            }
-
-            // Default type handling
-            else {
+            } else {
 
                 let value: T = injector.extract(from: injectType)
                 cached = value
-
                 return value
             }
         }

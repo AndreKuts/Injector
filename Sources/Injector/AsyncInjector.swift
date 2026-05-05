@@ -93,89 +93,133 @@ public actor AsyncDependencyInjector: AsyncInjector {
     // Factories stored as @Sendable (any AsyncInjector) -> Any so they can be retrieved
     // uniformly without knowing the concrete return type at the call site — required for
     // extractOptional<T> when T is Optional<Wrapped>.
-    private typealias AnyFactory = @Sendable (any AsyncInjector) -> Any
+    private typealias AnyFactory = (any AsyncInjector) -> Any
 
     private var singletons: [ObjectIdentifier: Any] = [:]
     private var factories: [ObjectIdentifier: AnyFactory] = [:]
 
     public init() { }
 
-    public func inject<T>(for injectType: InjectingType, typeBuilder builder: @escaping @Sendable (any AsyncInjector) -> T) async {
-        let baseType = (T.self as? AnyOptional.Type)?.baseType() ?? T.self
+    public func inject<T>(for injectType: InjectingType, typeBuilder builder: @escaping (any AsyncInjector) -> T) async {
+        let baseType: Any.Type = (T.self as? AnyOptional.Type)?.wrappedType() ?? T.self
         let key = ObjectIdentifier(baseType)
-        let anyBuilder: AnyFactory = { builder($0) }
+
+        let typeErasedBuilder: (any AsyncInjector) -> Any = { injector in
+            let result = builder(injector)
+            if let opt = result as? any AnyOptional, let inner = opt.innermostValue {
+                return inner
+            }
+            return result
+        }
+
         switch injectType {
         case .singleton:
-            singletons[key] = builder(self)
+            singletons[key] = normalizedValue(builder(self), type: T.self)
         case .factory:
-            factories[key] = anyBuilder
+            factories[key] = typeErasedBuilder
         case .both:
-            singletons[key] = builder(self)
-            factories[key] = anyBuilder
+            singletons[key] = normalizedValue(builder(self), type: T.self)
+            factories[key] = typeErasedBuilder
         }
     }
 
     public func eject<T>(type: T.Type, from injectType: InjectingType) async {
-        let baseType = (T.self as? AnyOptional.Type)?.baseType() ?? T.self
+        let baseType: Any.Type = (T.self as? AnyOptional.Type)?.wrappedType() ?? T.self
         let key = ObjectIdentifier(baseType)
+
         switch injectType {
-        case .singleton: singletons.removeValue(forKey: key)
-        case .factory:   factories.removeValue(forKey: key)
+        case .singleton:
+            singletons.removeValue(forKey: key)
+        case .factory:
+            factories.removeValue(forKey: key)
         case .both:
             singletons.removeValue(forKey: key)
             factories.removeValue(forKey: key)
         }
     }
 
-    public func extractOptional<T>(from injectType: InjectingType) async -> T? {
-        // For Optional<Wrapped>, use the Wrapped key so @Injected var x: MyType? resolves
-        // a registration made under MyType. Swift's as? handles the promotion automatically.
-        let key: ObjectIdentifier
-        if let optionalType = T.self as? AnyOptional.Type {
-            key = ObjectIdentifier(optionalType.baseType())
-        } else {
-            key = ObjectIdentifier(T.self)
-        }
+    public func extract<T>(from injectType: InjectingType) async -> T {
+        let key = ObjectIdentifier(T.self)
 
         switch injectType {
         case .singleton:
-            guard let raw = singletons[key] else { return nil }
-            return raw as? T
+            if let singleton = singletons[key] as? T { return singleton }
+            preconditionFailure("AsyncInjector: Unable to extract type \(T.self) as singleton. Make sure it's registered.")
+
         case .factory:
-            guard let factory = factories[key] else { return nil }
-            return factory(self) as? T
+            if let result = factories[key]?(self) as? T { return result }
+            preconditionFailure("AsyncInjector: Unable to extract type \(T.self) as factory. Make sure it's registered.")
+
         case .both:
-            if let raw = singletons[key], let value = raw as? T { return value }
-            guard let factory = factories[key] else { return nil }
-            return factory(self) as? T
+            if let singleton = singletons[key] as? T { return singleton }
+            if let result = factories[key]?(self) as? T { return result }
+            preconditionFailure("AsyncInjector: Unable to extract type \(T.self) as singleton or factory. Make sure it's registered.")
         }
     }
 
     public func extractThrows<T>(from injectType: InjectingType) async throws -> T {
         let key = ObjectIdentifier(T.self)
+
         switch injectType {
         case .singleton:
-            if let value = singletons[key] as? T { return value }
+            if let singleton = singletons[key] as? T { return singleton }
+            throw InjectorError.typeNotFound(message: "AsyncInjector: Unable to extract \(T.self) as singleton. Make sure it is registered.")
+
         case .factory:
-            if let value = factories[key]?(self) as? T { return value }
+            if let result = factories[key]?(self) as? T { return result }
+            throw InjectorError.typeNotFound(message: "AsyncInjector: Unable to extract \(T.self) as factory. Make sure it is registered.")
+
         case .both:
-            if let value = singletons[key] as? T { return value }
-            if let value = factories[key]?(self) as? T { return value }
+            if let singleton = singletons[key] as? T { return singleton }
+            if let result = factories[key]?(self) as? T { return result }
+            throw InjectorError.typeNotFound(message: "AsyncInjector: Unable to extract \(T.self) as singleton or factory. Make sure it is registered.")
         }
-        throw InjectorError.typeNotFound(message: "Injector: Unable to extract \(T.self) as \(injectType). Make sure it is registered.")
     }
 
-    public func extract<T>(from injectType: InjectingType) async -> T {
-        let key = ObjectIdentifier(T.self)
-        switch injectType {
-        case .singleton:
-            if let value = singletons[key] as? T { return value }
-        case .factory:
-            if let value = factories[key]?(self) as? T { return value }
-        case .both:
-            if let value = singletons[key] as? T { return value }
-            if let value = factories[key]?(self) as? T { return value }
+    public func extractOptional<T>(from injectType: InjectingType) async -> T? {
+        // For Optional<Wrapped>, use the Wrapped key so @Injected var x: MyType? resolves
+        // a registration made under MyType. Swift's as? handles the promotion automatically.
+        if let optionalType = T.self as? AnyOptional.Type {
+            let wrappedType = optionalType.wrappedType()
+            let key = ObjectIdentifier(wrappedType)
+
+            let value: Any? = {
+                switch injectType {
+                case .singleton: return singletons[key]
+                case .factory:   return factories[key]?(self)
+                case .both:      return singletons[key] ?? factories[key]?(self)
+                }
+            }()
+
+            if let casted = value {
+                return casted as? T
+            }
+
+        } else {
+
+            let key = ObjectIdentifier(T.self)
+
+            switch injectType {
+            case .singleton:
+                if let value = singletons[key] as? T { return value }
+            case .factory:
+                if let result = factories[key]?(self) as? T { return result }
+            case .both:
+                if let value = singletons[key] as? T { return value }
+                if let result = factories[key]?(self) as? T { return result }
+            }
         }
-        preconditionFailure("Injector: Unable to extract \(T.self) as \(injectType). Make sure it's registered.")
+
+        return nil
+    }
+
+    private func normalizedValue<T>(_ value: T, type: T.Type) -> Any {
+        if let opt = value as? any AnyOptional {
+            guard let inner = opt.innermostValue else {
+                preconditionFailure("AsyncInjector: singleton builder for \(T.self) produced an all-nil optional — the innermost value must be non-nil")
+            }
+            return inner
+        }
+        return value
     }
 }
