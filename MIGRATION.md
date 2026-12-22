@@ -1,6 +1,6 @@
 # Migrating from Injector 1.2.0
 
-The upcoming 1.3.0 API supports incremental migration. The original protocols, mutable containers, global registry and property wrapper remain available. No new protocol requirements were added. Existing code can continue to register a protocol by casting the builder result.
+Injector 1.3.0 supports incremental migration. The original protocols, mutable containers, global registry and property wrapper remain available. No new protocol requirements were added. Existing code can continue to register a protocol by casting the builder result.
 
 ```swift
 import Injector

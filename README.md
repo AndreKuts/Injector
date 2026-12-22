@@ -6,7 +6,11 @@ Use direct initialization when a feature has a few fixed dependencies. A graph h
 
 ## Installation and requirements
 
-The graph API in this checkout is planned for **1.3.0**. Use a local package dependency to try it before publication. In Xcode, add the local package and link the `Injector` product. In SwiftPM, add `.package(path: "../Injector")` to the package dependencies and `.product(name: "Injector", package: "Injector")` to the target dependencies. Adjust the path to your checkout.
+The graph API requires **Injector 1.3.0** or later. Link the `Injector` product to the target that uses it.
+
+- In Xcode, add `https://github.com/AndreKuts/Injector.git` and select a compatible release.
+- In SwiftPM, add `.package(url: "https://github.com/AndreKuts/Injector.git", from: "1.3.0")` to the package dependencies and `.product(name: "Injector", package: "Injector")` to the target dependencies.
+- To use a checkout before the tag is available, add the local package in Xcode or use `.package(path: "../Injector")` in SwiftPM. Adjust the path to your checkout.
 
 The [1.2.0 release](https://github.com/AndreKuts/Injector/tree/1.2.0) provides the mutable containers. The [migration guide](MIGRATION.md) explains how to adopt the graph API one feature at a time.
 
