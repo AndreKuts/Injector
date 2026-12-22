@@ -60,7 +60,7 @@ open class DependencyInjector: Injector {
         } else {
             factory = FactoryRegistration(type: T.self) { FactoryValue(builder($0)) }
         }
-        let previous = lock.withLock {
+        let previous = lock.withInjectorLock {
             table.update(key, injectType, instance: instance, factory: factory)
         }
         withExtendedLifetime(previous) {}
@@ -69,7 +69,7 @@ open class DependencyInjector: Injector {
     /// Removes the selected registrations for all optional depths of the base type.
     public func eject<T>(type: T.Type, from injectType: InjectingType) {
         let key = ObjectIdentifier(baseType(type))
-        let previous = lock.withLock { table.update(key, injectType) }
+        let previous = lock.withInjectorLock { table.update(key, injectType) }
         withExtendedLifetime(previous) {}
     }
 
@@ -83,7 +83,7 @@ open class DependencyInjector: Injector {
     /// - Throws: ``InjectorError`` for a missing value or ``ResolutionError`` for a recursive factory lookup.
     public func extractThrows<T>(from injectType: InjectingType) throws -> T {
         let key = ObjectIdentifier(baseType(T.self))
-        let source = lock.withLock { table.source(for: key, from: injectType) }
+        let source = lock.withInjectorLock { table.source(for: key, from: injectType) }
         let result: T?
         switch source {
         case .instance(let value):

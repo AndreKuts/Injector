@@ -6,7 +6,7 @@ permissions:
 
 jobs:
   compatibility:
-    name: Swift 5.9 library build
+    name: Swift 5.9 release client
     runs-on: ubuntu-24.04
     container: swift:5.9
     steps:
@@ -14,7 +14,13 @@ jobs:
         with:
           persist-credentials: false
       - run: swift --version | grep -E 'Swift version 5\.9([. ]|$)'
-      - run: swift build -c release --target Injector
+      - name: Build the library and run the public client
+        run: |
+          # Adapt only the example manifest. SwiftPM must select the library manifest itself.
+          client="$(mktemp -d ./compatibility.XXXXXXXX)"
+          cp -R Examples/Sources "$client/"
+          sed '1s/6\.2/5.9/' Examples/Package.swift > "$client/Package.swift"
+          swift run --package-path "$client" -c release Client
 
   linux:
     name: Swift 6.2 on Linux

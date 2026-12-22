@@ -56,24 +56,27 @@ private actor SharedResource<Value: Sendable> {
         let id = nextID
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                if Task.isCancelled {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                // Observe the state and attach to an attempt in one actor turn.
-                switch state {
-                case .ready(let value):
-                    continuation.resume(returning: value)
-                case .loading:
-                    waiters[id] = continuation
-                case .idle(let factory):
-                    waiters[id] = continuation
-                    state = .loading
-                    Task { await run(factory) }
-                }
+                enqueue(continuation, id: id)
             }
         } onCancel: {
             Task { await self.cancel(id) }
+        }
+    }
+
+    // Check cancellation and attach to the current attempt in one synchronous actor turn.
+    private func enqueue(_ continuation: CheckedContinuation<Value, Error>, id: UInt64) {
+        if Task.isCancelled {
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        if case .ready(let value) = state {
+            continuation.resume(returning: value)
+            return
+        }
+        waiters[id] = continuation
+        if case .idle(let factory) = state {
+            state = .loading
+            Task { await run(factory) }
         }
     }
 

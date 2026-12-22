@@ -50,7 +50,7 @@ swift run --package-path Examples -c release Benchmarks
 swift package diagnose-api-breaking-changes 1.2.0
 ```
 
-The [package check](Scripts/check-package.py) compares the two manifests, checks local documentation links and type-checks the Swift snippets against the Debug module. The [workflow](.github/workflows/ci.yml) also builds the library on Swift 5.9 and runs Swift 6.2 tests on Linux and macOS. Swift 5.9 clients only need the library target.
+The [package check](Scripts/check-package.py) compares the two manifests, checks local documentation links and type-checks the Swift snippets against the Debug module. The [workflow](.github/workflows/ci.yml) runs Swift 6.2 tests on Linux and macOS. On Swift 5.9, CI builds the library and runs the same public client in Release using a temporary example manifest. SwiftPM selects the library manifest without modification.
 
 Both macOS builds run the exit tests. Exclude that suite only from Thread Sanitizer because the Swift Testing subprocess can load the sanitizer runtime too late. Verify the remaining tests have no race reports.
 

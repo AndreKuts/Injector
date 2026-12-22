@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import Dispatch
+import Foundation
 import Injector
 import Testing
 
@@ -62,7 +63,8 @@ struct ResolutionContractTests {
         var finishedDuringRelease = false
 
         func run(_ read: @escaping @Sendable () -> Void) {
-            DispatchQueue.global().async { [started, completed] in
+            // The test runner can saturate the shared worker pool while these probes wait.
+            Thread.detachNewThread { [started, completed] in
                 started.signal()
                 read()
                 completed.signal()
