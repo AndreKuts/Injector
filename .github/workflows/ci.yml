@@ -1,0 +1,91 @@
+name: Injector
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    name: Swift 5.9 release client
+    runs-on: ubuntu-24.04
+    container: swift:5.9
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: swift --version | grep -E 'Swift version 5\.9([. ]|$)'
+      - name: Build the library and run the public client
+        run: |
+          # Adapt only the example manifest. SwiftPM must select the library manifest itself.
+          client="$(mktemp -d ./compatibility.XXXXXXXX)"
+          cp -R Examples/Sources "$client/"
+          sed '1s/6\.2/5.9/' Examples/Package.swift > "$client/Package.swift"
+          swift run --package-path "$client" -c release Client
+
+  linux:
+    name: Swift 6.2 on Linux
+    runs-on: ubuntu-24.04
+    container: swift:6.2
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: swift --version | grep -E 'Swift version 6\.2([. ]|$)'
+      - run: swift test
+
+  apple:
+    name: Swift 6.2 on Apple platforms
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the compiler and SDKs
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcrun swift --version | grep -E 'Swift version 6\.2([. ]|$)'
+      - name: Check formatting and public documentation
+        run: |
+          git show --check --format= HEAD
+          xcrun swift-format lint --strict -r Sources Tests Examples/Sources Package*.swift Examples/Package.swift
+      - run: xcrun swift test --enable-code-coverage
+      - name: Check manifests and documentation examples
+        run: python3 Scripts/check-package.py
+      - name: Report library line coverage
+        run: |
+          python3 - "$(xcrun swift test --show-codecov-path)" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          data = json.loads(Path(sys.argv[1]).read_text())["data"]
+          lines = [
+              file["summary"]["lines"]
+              for report in data
+              for file in report["files"]
+              if "/Sources/Injector/" in file["filename"]
+          ]
+          covered = sum(item["covered"] for item in lines)
+          total = sum(item["count"] for item in lines)
+          if not total:
+              sys.exit("Missing Injector coverage data")
+          print(f"Injector line coverage {covered}/{total} ({covered / total:.1%})")
+          PY
+      - run: xcrun swift test -c release
+      # Swift Testing subprocesses can load the sanitizer too late. Both builds above run the exit tests.
+      - run: xcrun swift test --sanitize=thread --skip LegacyPreconditionTests
+      - run: xcrun swift run --package-path Examples Client
+      - run: xcrun swift build --package-path Examples -c release --product Benchmarks
+      - run: xcrun swift package diagnose-api-breaking-changes 1.2.0
+      - name: Build for all declared Apple platforms
+        run: |
+          for destination in 'generic/platform=iOS Simulator' 'generic/platform=watchOS Simulator' \
+            'generic/platform=tvOS Simulator' 'platform=macOS,variant=Mac Catalyst,arch=arm64' \
+            'platform=macOS,arch=arm64'; do
+            xcodebuild -quiet -scheme Injector -configuration Release -destination "$destination" \
+              CODE_SIGNING_ALLOWED=NO build
+          done

@@ -1,35 +1,15 @@
-//  MIT License
-//
-//  Copyright (c) 2025 Andrew Kuts
-//
-//  Permission is hereby granted, free of charge, to any person obtaining a copy
-//  of this software and associated documentation files (the "Software"), to deal
-//  in the Software without restriction, including without limitation the rights
-//  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-//  copies of the Software, and to permit persons to whom the Software is
-//  furnished to do so, subject to the following conditions:
-//
-//  The above copyright notice and this permission notice shall be included in all
-//  copies or substantial portions of the Software.
-//
-//  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-//  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-//  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-//  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-//  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-//  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-//  SOFTWARE.
+// Copyright (c) 2025 Andrew Kuts
+// SPDX-License-Identifier: MIT
 
-/// Defines the type of injection for a dependency
+/// Registration and lookup selection for the mutable container API.
 @frozen
 public enum InjectingType {
-
-    /// Use an already created singleton object
+    /// Builds eagerly at registration and returns the stored value.
     case singleton
 
-    /// Create a new object each time it's requested
+    /// Invokes the factory on every lookup.
     case factory
 
-    /// Check both singletons first, then factories if the object is not found in singletons
+    /// Registers or removes both entries. Lookup prefers the singleton.
     case both
 }

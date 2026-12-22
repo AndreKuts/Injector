@@ -1,22 +1,16 @@
-//
-//  AsyncInjectorTests.swift
-//  Injector
-//
-//  Created by Andrew Kuts
-//
+// Copyright (c) 2025 Andrew Kuts
+// SPDX-License-Identifier: MIT
 
-import Testing
 import Foundation
 import Injector
+import Testing
 
 @Suite
 struct AsyncInjectorTests {
-
-    class AsyncMockService {
-
+    final class AsyncMockService: Sendable {
         let id: UUID
 
-        init(id: UUID = .init()) {
+        init(id: UUID = UUID()) {
             self.id = id
         }
     }
@@ -60,7 +54,9 @@ struct AsyncInjectorTests {
         await injector.eject(type: AsyncMockService.self, from: .singleton)
         let factoryResolved = try? await injector.extractThrows(from: .factory) as AsyncMockService
 
-        await #expect(throws: InjectorError.self) { _ = try await injector.extractThrows(from: .singleton) as AsyncMockService }
+        await #expect(throws: InjectorError.self) {
+            _ = try await injector.extractThrows(from: .singleton) as AsyncMockService
+        }
         #expect(factoryResolved != nil)
     }
 
@@ -71,7 +67,9 @@ struct AsyncInjectorTests {
         await injector.eject(type: AsyncMockService.self, from: .factory)
         let singletonResolved = try? await injector.extractThrows(from: .singleton) as AsyncMockService
 
-        await #expect(throws: InjectorError.self) { _ = try await injector.extractThrows(from: .factory) as AsyncMockService }
+        await #expect(throws: InjectorError.self) {
+            _ = try await injector.extractThrows(from: .factory) as AsyncMockService
+        }
         #expect(singletonResolved != nil)
     }
 
@@ -81,8 +79,12 @@ struct AsyncInjectorTests {
         await injector.inject(for: .both) { _ in AsyncMockService() }
         await injector.eject(type: AsyncMockService.self, from: .both)
 
-        await #expect(throws: InjectorError.self) { _ = try await injector.extractThrows(from: .singleton) as AsyncMockService }
-        await #expect(throws: InjectorError.self) { _ = try await injector.extractThrows(from: .factory) as AsyncMockService }
+        await #expect(throws: InjectorError.self) {
+            _ = try await injector.extractThrows(from: .singleton) as AsyncMockService
+        }
+        await #expect(throws: InjectorError.self) {
+            _ = try await injector.extractThrows(from: .factory) as AsyncMockService
+        }
     }
 
     @Test
@@ -117,8 +119,7 @@ struct AsyncInjectorTests {
         await injector.inject(for: .singleton) { _ in AsyncMockService() }
         let result = await injector.extractOptional(from: .singleton) as AsyncMockService??
 
-        #expect(result != nil)
-        #expect(result! != nil)
+        #expect(result.flatMap { $0 } != nil)
     }
 
     @Test
@@ -131,11 +132,12 @@ struct AsyncInjectorTests {
 
     @Test
     func injectTripleOptionalResolvesAsPlain() async {
+        let id = UUID()
         let injector: any AsyncInjector = AsyncDependencyInjector()
-        await injector.inject(for: .factory) { _ in AsyncMockService() as AsyncMockService??? }
+        await injector.inject(for: .factory) { _ in AsyncMockService(id: id) as AsyncMockService??? }
         let result: AsyncMockService = await injector.extract(from: .factory)
 
-        #expect(result.id != UUID())
+        #expect(result.id == id)
     }
 
     @Test
@@ -153,8 +155,6 @@ struct AsyncInjectorTests {
         await injector.inject(for: .factory) { _ in AsyncMockService() as AsyncMockService??? }
         let result = await injector.extractOptional(from: .factory) as AsyncMockService???
 
-        #expect(result != nil)
-        #expect(result! != nil)
-        #expect(result!! != nil)
+        #expect(result.flatMap { $0 }.flatMap { $0 } != nil)
     }
 }

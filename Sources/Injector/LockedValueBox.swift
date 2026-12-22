@@ -1,51 +1,44 @@
-//  MIT License
-//
-//  Copyright (c) 2025 Andrew Kuts
-//
-//  Permission is hereby granted, free of charge, to any person obtaining a copy
-//  of this software and associated documentation files (the "Software"), to deal
-//  in the Software without restriction, including without limitation the rights
-//  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-//  copies of the Software, and to permit persons to whom the Software is
-//  furnished to do so, subject to the following conditions:
-//
-//  The above copyright notice and this permission notice shall be included in all
-//  copies or substantial portions of the Software.
-//
-//  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-//  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-//  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-//  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-//  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-//  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-//  SOFTWARE.
+// Copyright (c) 2025 Andrew Kuts
+// SPDX-License-Identifier: MIT
 
-import os
+import Foundation
 
-/// A thread-safe container for holding a single value.
+// Swift 5.9 on Linux lacks `NSLock.withLock`. Keep the critical section synchronous on every platform.
+extension NSLock {
+    func withInjectorLock<Result>(_ body: () -> Result) -> Result {
+        lock()
+        defer { unlock() }
+        return body()
+    }
+}
+
+/// A synchronized slot that retains its value until replacement.
 ///
-/// Uses `os_unfair_lock` — a low-overhead, non-recursive exclusive lock
-/// that avoids the ObjC overhead of `NSLock`.
+/// The lock protects the slot. Callers must isolate the returned value and its mutable state
+/// even though the box retains its original `Sendable` conformance.
 public final class LockedValueBox<Value>: @unchecked Sendable {
-
     private var value: Value?
-    // os_unfair_lock is a plain value type; it must not be copied, which is
-    // guaranteed here because LockedValueBox is a final class (reference type).
-    private var lock = os_unfair_lock()
+    private let lock = NSLock()
 
+    /// Creates an empty box.
     public init() {}
 
-    /// Stores or replaces the value.
+    /// Replaces the value and releases the previous value outside the lock.
     public func register(_ newValue: Value) {
-        os_unfair_lock_lock(&lock)
-        defer { os_unfair_lock_unlock(&lock) }
-        value = newValue
+        replace(with: newValue)
     }
 
-    /// Retrieves the current value.
+    /// Returns the current value without extending the lock to its use.
     public func resolve() -> Value? {
-        os_unfair_lock_lock(&lock)
-        defer { os_unfair_lock_unlock(&lock) }
-        return value
+        lock.withInjectorLock { value }
+    }
+
+    func replace(with newValue: Value?) {
+        let previous = lock.withInjectorLock {
+            let previous = value
+            value = newValue
+            return previous
+        }
+        withExtendedLifetime(previous) {}
     }
 }

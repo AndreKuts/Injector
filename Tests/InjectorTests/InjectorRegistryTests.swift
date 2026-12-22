@@ -1,21 +1,13 @@
-//
-//  InjectorRegistryTests.swift
-//  Injector
-//
-//  Created by Andrew Kuts
-//
+// Copyright (c) 2025 Andrew Kuts
+// SPDX-License-Identifier: MIT
 
 import Injector
 import Testing
 
-@Suite(.serialized)
+@Suite
 struct InjectorRegistryTests {
-
-    // Tests LockedValueBox register/resolve semantics — the exact mechanism
-    // InjectorRegistry uses internally — without writing to the global registry
-    // and racing against InjectedPropertyWrapperTests.
     @Test
-    func registerAndResolveInjector() {
+    func registerAndResolveBoxes() {
         let syncBox = LockedValueBox<any Injector>()
         let asyncBox = LockedValueBox<any AsyncInjector>()
 
@@ -26,10 +18,8 @@ struct InjectorRegistryTests {
         #expect(asyncBox.resolve() != nil)
     }
 
-    // Tests LockedValueBox concurrent read/write safety directly, without touching
-    // the global InjectorRegistry and racing against other test suites.
     @Test
-    func threadSafetyLockedValueBox() async {
+    func concurrentReplacementAlwaysReturnsARegisteredContainer() async {
         let syncBox = LockedValueBox<any Injector>()
         let asyncBox = LockedValueBox<any AsyncInjector>()
         let concurrentCount = 100_000
@@ -37,9 +27,9 @@ struct InjectorRegistryTests {
             for _ in 0..<concurrentCount {
                 group.addTask {
                     syncBox.register(DependencyInjector())
-                    _ = syncBox.resolve()
+                    #expect(syncBox.resolve() is DependencyInjector)
                     asyncBox.register(AsyncDependencyInjector())
-                    _ = asyncBox.resolve()
+                    #expect(asyncBox.resolve() is AsyncDependencyInjector)
                 }
             }
         }
