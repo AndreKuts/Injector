@@ -2,6 +2,13 @@
 
 Keep the library small, preserve source compatibility and reproduce behavior changes with public API tests. Read the [usage guide](README.md) and [migration guide](MIGRATION.md) before changing a contract.
 
+## Change workflow
+
+1. Inspect the working tree before editing and preserve existing changes. Keep the public API, both package manifests and deployment targets compatible.
+2. Obtain maintainer approval before introducing breaking changes or new required dependencies, committing changes or publishing a release.
+3. For a defect, write a failing test first and make the smallest change that fixes it.
+4. Run the [automated checks](#automated-checks) and complete the [manual review](#manual-review). Report any checks you could not run.
+
 ## Terminology
 
 | Term         | Meaning                                                                     |
@@ -29,7 +36,7 @@ Use **mutable container** for `DependencyInjector` or `AsyncDependencyInjector`.
 
 ## Tests and examples
 
-Use Swift Testing. Name suites after the contract and tests after the expected outcome. Reproduce a defect before fixing it. Verify values, identity, errors and resource release through public behavior. Prefer controlled events to delays. A timeout may bound a failing test.
+Use Swift Testing. Name suites after the contract and tests after the expected outcome. Verify values, identity, errors and resource release through public behavior. Prefer controlled events to delays. A timeout may bound a failing test.
 
 Use independent graphs for concurrent scenarios. Keep global registry overrides in the serialized property wrapper suite and restore both bindings when changed. Use an isolated process for intentional traps. Keep examples runnable with public imports and synthetic data. Never print client payloads, registration names or arbitrary errors in default diagnostics.
 
