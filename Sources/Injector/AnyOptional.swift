@@ -1,28 +1,8 @@
-//  MIT License
-//
-//  Copyright (c) 2025 Andrew Kuts
-//
-//  Permission is hereby granted, free of charge, to any person obtaining a copy
-//  of this software and associated documentation files (the "Software"), to deal
-//  in the Software without restriction, including without limitation the rights
-//  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-//  copies of the Software, and to permit persons to whom the Software is
-//  furnished to do so, subject to the following conditions:
-//
-//  The above copyright notice and this permission notice shall be included in all
-//  copies or substantial portions of the Software.
-//
-//  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-//  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-//  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-//  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-//  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-//  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-//  SOFTWARE.
+// Copyright (c) 2025 Andrew Kuts
+// SPDX-License-Identifier: MIT
 
-/// A protocol used to identify and inspect `Optional` types at runtime.
+/// Identifies declared `Optional` layers without opening an erased payload.
 protocol AnyOptional {
-
     /// Returns the base (non-optional) type obtained by stripping all optional layers.
     ///
     /// For example, `Int??` returns `Int.self`.
@@ -32,24 +12,17 @@ protocol AnyOptional {
     ///
     /// Returns `nil` if any layer in the chain is `nil`.
     var innermostValue: Any? { get }
+    static var noneValue: Any { get }
+    static func wrapping(_ value: Any) -> Any?
 }
-
-
-extension AnyOptional {
-
-    /// Recursively unwraps Optional layers to return the underlying concrete type.
-    /// For `MyService???`, returns `MyService.self`.
-    static func baseType() -> Any.Type {
-        var type: Any.Type = wrappedType()
-        while let optional = type as? AnyOptional.Type {
-            type = optional.wrappedType()
-        }
-        return type
-    }
-}
-
 
 extension Optional: AnyOptional {
+    static var noneValue: Any { Self.none as Any }
+
+    static func wrapping(_ value: Any) -> Any? {
+        guard let inner: Wrapped = converted(value) else { return nil }
+        return .some(Self.some(inner) as Any)
+    }
 
     static func wrappedType() -> Any.Type {
         if let nested = Wrapped.self as? AnyOptional.Type {
@@ -60,9 +33,56 @@ extension Optional: AnyOptional {
 
     var innermostValue: Any? {
         guard let wrapped = self else { return nil }
-        if let nested = wrapped as? any AnyOptional {
-            return nested.innermostValue
-        }
-        return wrapped
+        return baseValue(wrapped)
     }
+}
+
+/// Registration and lookup use the same base type at every optional depth.
+func baseType(_ type: Any.Type) -> Any.Type {
+    (type as? AnyOptional.Type)?.wrappedType() ?? type
+}
+
+/// Unwraps only declared optional layers. A value inside `Any` or a protocol keeps its dynamic type.
+func baseValue<T>(_ value: T) -> Any? {
+    guard T.self is AnyOptional.Type, let optional = value as? any AnyOptional else {
+        return .some(value as Any)
+    }
+    return optional.innermostValue
+}
+
+/// Rebuilds the requested optional layers. A direct cast to `Any?` can discard a boxed `nil`.
+func converted<T>(_ value: Any) -> T? {
+    guard let optional = T.self as? AnyOptional.Type else { return value as? T }
+    guard let wrapped = optional.wrapping(value) else { return nil }
+    return wrapped as? T
+}
+
+/// Distinguishes an explicit `nil` from a missing registration.
+enum FactoryValue {
+    case payload(Any)
+    case explicitNil(Any)
+
+    init<T>(_ value: T) {
+        if let base = baseValue(value) {
+            self = .payload(base)
+        } else {
+            self = .explicitNil(value as Any)
+        }
+    }
+
+    func result<T>() -> T? {
+        switch self {
+        case .payload(let value): return converted(value)
+        case .explicitNil(let value):
+            // Casting to `Any` would turn an absent result into a boxed `Optional`.
+            guard T.self is AnyOptional.Type else { return nil }
+            return value as? T
+        }
+    }
+}
+
+/// Returns `.some(T.none)` for an optional type and `nil` for a required type.
+func missingOptional<T>(_ type: T.Type) -> T? {
+    guard let optional = type as? AnyOptional.Type else { return nil }
+    return optional.noneValue as? T
 }

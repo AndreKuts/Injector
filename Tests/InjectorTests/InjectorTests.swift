@@ -1,17 +1,12 @@
-//
-//  InjectorTests.swift
-//  Injector
-//
-//  Created by Andrew Kuts
-//
+// Copyright (c) 2025 Andrew Kuts
+// SPDX-License-Identifier: MIT
 
-import Testing
 import Foundation
 import Injector
+import Testing
 
 @Suite
 struct InjectorTests {
-
     struct TestService: Equatable {
         let id: UUID
     }
@@ -19,7 +14,7 @@ struct InjectorTests {
     @Test
     func extractReturnsSameInstance() {
         let injector: any Injector = DependencyInjector()
-        let service = TestService(id: .init())
+        let service = TestService(id: UUID())
         injector.inject(for: .singleton) { _ in service }
         let extracted: TestService = injector.extract(from: .singleton)
 
@@ -29,7 +24,7 @@ struct InjectorTests {
     @Test
     func extractReturnsNewInstanceEachTime() {
         let injector: any Injector = DependencyInjector()
-        injector.inject(for: .factory) { _ in TestService(id: .init()) }
+        injector.inject(for: .factory) { _ in TestService(id: UUID()) }
         let a: TestService = injector.extract(from: .factory)
         let b: TestService = injector.extract(from: .factory)
 
@@ -51,7 +46,7 @@ struct InjectorTests {
     @Test
     func removesBoth() {
         let injector: any Injector = DependencyInjector()
-        injector.inject(for: .both) { _ in TestService(id: .init()) }
+        injector.inject(for: .both) { _ in TestService(id: UUID()) }
         injector.eject(type: TestService.self, from: .both)
 
         #expect(throws: InjectorError.self) { try injector.extractThrows(from: .singleton) as TestService }
@@ -82,27 +77,30 @@ struct InjectorTests {
     @Test
     func getBothByDefault() {
         let injector: any Injector = DependencyInjector()
-        injector.inject(for: .both) { _ in TestService(id: .init()) }
+        let id = UUID()
+        injector.inject(for: .both) { _ in TestService(id: id) }
         let extracted: TestService = injector.extract()
 
-        #expect(extracted.id != UUID())
+        #expect(extracted.id == id)
     }
 
     @Test
     func removesOnlySingleton() {
         let injector: any Injector = DependencyInjector()
-        injector.inject(for: .both) { _ in TestService(id: .init()) }
+        injector.inject(for: .both) { _ in TestService(id: UUID()) }
         injector.eject(type: TestService.self, from: .singleton)
         let factoryValue = try? injector.extractThrows(from: .factory) as TestService
 
-        #expect(throws: InjectorError.self) { _ = try injector.extractThrows(from: .singleton) as TestService }
+        #expect(throws: InjectorError.self) {
+            _ = try injector.extractThrows(from: .singleton) as TestService
+        }
         #expect(factoryValue != nil)
     }
 
     @Test
     func removesOnlyFactory() {
         let injector: any Injector = DependencyInjector()
-        injector.inject(for: .both) { _ in TestService(id: .init()) }
+        injector.inject(for: .both) { _ in TestService(id: UUID()) }
         injector.eject(type: TestService.self, from: .factory)
         let singletonValue = try? injector.extractThrows(from: .singleton) as TestService
 
@@ -121,7 +119,7 @@ struct InjectorTests {
     @Test
     func extractOptionalViaFactory() {
         let injector: any Injector = DependencyInjector()
-        injector.inject(for: .factory) { _ in TestService(id: .init()) }
+        injector.inject(for: .factory) { _ in TestService(id: UUID()) }
         let result = injector.extractOptional(from: .factory) as TestService?
 
         #expect(result != nil)
@@ -130,7 +128,7 @@ struct InjectorTests {
     @Test
     func extractOptionalViaBothFallsBackToFactory() {
         let injector: any Injector = DependencyInjector()
-        injector.inject(for: .factory) { _ in TestService(id: .init()) }
+        injector.inject(for: .factory) { _ in TestService(id: UUID()) }
         let result = injector.extractOptional(from: .both) as TestService?
 
         #expect(result != nil)
@@ -139,11 +137,10 @@ struct InjectorTests {
     @Test
     func extractDoubleOptionalReturnsValueWhenRegistered() {
         let injector: any Injector = DependencyInjector()
-        injector.inject(for: .singleton) { _ in TestService(id: .init()) }
+        injector.inject(for: .singleton) { _ in TestService(id: UUID()) }
         let result = injector.extractOptional(from: .singleton) as TestService??
 
-        #expect(result != nil)
-        #expect(result! != nil)
+        #expect(result.flatMap { $0 } != nil)
     }
 
     @Test
@@ -156,17 +153,18 @@ struct InjectorTests {
 
     @Test
     func injectTripleOptionalResolvesAsPlain() {
+        let id = UUID()
         let injector: any Injector = DependencyInjector()
-        injector.inject(for: .factory) { _ in TestService(id: .init()) as TestService??? }
+        injector.inject(for: .factory) { _ in TestService(id: id) as TestService??? }
         let result: TestService = injector.extract(from: .factory)
 
-        #expect(result.id != UUID())
+        #expect(result.id == id)
     }
 
     @Test
     func injectTripleOptionalResolvesAsSingleOptional() {
         let injector: any Injector = DependencyInjector()
-        injector.inject(for: .factory) { _ in TestService(id: .init()) as TestService??? }
+        injector.inject(for: .factory) { _ in TestService(id: UUID()) as TestService??? }
         let result = injector.extractOptional(from: .factory) as TestService?
 
         #expect(result != nil)
@@ -175,38 +173,39 @@ struct InjectorTests {
     @Test
     func injectTripleOptionalResolvesAsTripleOptional() {
         let injector: any Injector = DependencyInjector()
-        injector.inject(for: .factory) { _ in TestService(id: .init()) as TestService??? }
+        injector.inject(for: .factory) { _ in TestService(id: UUID()) as TestService??? }
         let result = injector.extractOptional(from: .factory) as TestService???
 
-        #expect(result != nil)
-        #expect(result! != nil)
-        #expect(result!! != nil)
+        #expect(result.flatMap { $0 }.flatMap { $0 } != nil)
     }
 
     @Test
     func concurrentInjectAndExtract() async {
-        let injector = DependencyInjector()
-        injector.inject(for: .singleton) { _ in TestService(id: .init()) }
+        let id = UUID()
+        let injector = ConcurrentTestInjector()
+        injector.inject(for: .singleton) { _ in TestService(id: id) }
 
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<1_000 {
                 group.addTask {
-                    let _: TestService = injector.extract(from: .singleton)
+                    let value: TestService = injector.extract(from: .singleton)
+                    #expect(value.id == id)
                 }
                 group.addTask {
-                    injector.inject(for: .singleton) { _ in TestService(id: .init()) }
+                    injector.inject(for: .singleton) { _ in TestService(id: id) }
                 }
             }
         }
     }
 
     @Test
-    func extractOptionalReturnsValueForFactory() {
+    func replacingAFactoryChangesSubsequentLookups() {
         let injector: any Injector = DependencyInjector()
-        injector.inject(for: .factory) { _ in TestService(id: .init()) }
-        let result: TestService? = injector.extractOptional(from: .factory)
-
-        #expect(result != nil)
+        injector.inject(for: .factory) { _ in 1 }
+        let first: Int? = injector.extractOptional(from: .factory)
+        injector.inject(for: .factory) { _ in 2 }
+        let second: Int? = injector.extractOptional(from: .factory)
+        #expect(first == 1 && second == 2)
     }
 
     @Test
@@ -217,3 +216,6 @@ struct InjectorTests {
         #expect(result == nil)
     }
 }
+
+// Only used with isolated factories and immutable values in concurrency tests.
+final class ConcurrentTestInjector: DependencyInjector, @unchecked Sendable {}

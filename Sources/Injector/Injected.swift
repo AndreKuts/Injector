@@ -1,67 +1,60 @@
-//  MIT License
-//
-//  Copyright (c) 2025 Andrew Kuts
-//
-//  Permission is hereby granted, free of charge, to any person obtaining a copy
-//  of this software and associated documentation files (the "Software"), to deal
-//  in the Software without restriction, including without limitation the rights
-//  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-//  copies of the Software, and to permit persons to whom the Software is
-//  furnished to do so, subject to the following conditions:
-//
-//  The above copyright notice and this permission notice shall be included in all
-//  copies or substantial portions of the Software.
-//
-//  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-//  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-//  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-//  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-//  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-//  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-//  SOFTWARE.
+// Copyright (c) 2025 Andrew Kuts
+// SPDX-License-Identifier: MIT
 
-/// Property wrapper for resolving and caching dependencies via an injector.
-/// Injecting dependencies using ``InjectorRegistry``.
-/// Supports both optional and non-optional types.
+/// A property that caches its first successful lookup, including a factory result.
+///
+/// Access the owning object from one isolation domain. An unregistered optional is retried
+/// on the next read. An explicitly returned `nil` is a successful optional result.
 @propertyWrapper
 public struct Injected<T> {
-
     private let injectType: InjectingType
-    // Computed once at init; T is fixed for the lifetime of the wrapper.
-    private let isOptional: Bool
+    private let resolveInjector: () -> (any Injector)?
     private var cached: T?
 
-    /// Initializes the wrapper with an optional injection strategy. Default is `.both`.
+    /// Looks up the current ``InjectorRegistry`` binding on each uncached read.
     public init(_ injectType: InjectingType = .both) {
         self.injectType = injectType
-        self.isOptional = T.self is AnyOptional.Type
+        self.resolveInjector = InjectorRegistry.resolve
     }
 
+    /// Binds this property to a local container independently of the global registry.
+    ///
+    /// Class instances are held weakly to avoid retaining singleton owners. Keep the container
+    /// alive until the first successful lookup. Value types are stored by value.
+    public init(_ injectType: InjectingType = .both, using injector: any Injector) {
+        self.injectType = injectType
+        if type(of: injector) is AnyClass {
+            let object = injector as AnyObject
+            resolveInjector = { [weak object] in object as? any Injector }
+        } else {
+            resolveInjector = { injector }
+        }
+    }
+
+    /// Returns the cached result or looks up the dependency.
+    ///
+    /// - Precondition: An uncached required dependency needs a live container and a registration.
     public var wrappedValue: T {
-
         mutating get {
-
             if let cached {
                 return cached
             }
 
-            guard let injector = InjectorRegistry.resolve() else {
-                preconditionFailure("Injector not registered dependency of type \(T.self) using \(injectType) in InjectorRegistry")
-            }
-
-            if isOptional {
-                guard let value: T = injector.extractOptional(from: injectType) else {
-                    preconditionFailure("Failed to resolve optional dependency of type \(T.self) using \(injectType)")
+            let injector = resolveInjector()
+            if let missing = missingOptional(T.self) {
+                if let value: T = injector?.extractOptional(from: injectType) {
+                    cached = value
+                    return value
                 }
-                cached = value
-                return value
-
-            } else {
-
-                let value: T = injector.extract(from: injectType)
-                cached = value
-                return value
+                return missing
             }
+
+            guard let injector else {
+                preconditionFailure("No live injector for \(T.self)")
+            }
+            let value: T = injector.extract(from: injectType)
+            cached = value
+            return value
         }
     }
 }
