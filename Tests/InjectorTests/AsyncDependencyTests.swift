@@ -2,11 +2,34 @@
 // SPDX-License-Identifier: MIT
 
 import Dispatch
+import Foundation
 import Injector
 import Testing
 
 @Suite
 struct AsyncDependencyTests {
+    // These tests deliberately block a third-party cancellation handler or deinitializer.
+    // Run each job on its own thread so a blocked cleanup cannot also block unrelated
+    // actor jobs scheduled on this executor or occupy the last cooperative worker.
+    @available(macOS 15, iOS 18, tvOS 18, watchOS 11, visionOS 2, *)
+    private final class CleanupExecutor: TaskExecutor {
+        func enqueue(_ job: consuming ExecutorJob) {
+            let pending = UnownedJob(job)
+            Thread.detachNewThread { [self] in
+                pending.runSynchronously(on: asUnownedTaskExecutor())
+            }
+        }
+    }
+
+    private func startBlockingCleanup<Value>(
+        _ session: AsyncProvider<Value>.Session
+    ) -> Task<Void, Never> {
+        if #available(macOS 15, iOS 18, tvOS 18, watchOS 11, visionOS 2, *) {
+            return Task(executorPreference: CleanupExecutor()) { await session.invalidate() }
+        }
+        return Task { await session.invalidate() }
+    }
+
     private actor Peer {
         private var provider: AsyncProvider<Int>?
 
@@ -151,11 +174,14 @@ struct AsyncDependencyTests {
         let (started, signal) = AsyncStream<Void>.makeStream()
         let (cancelling, didCancel) = AsyncStream<Void>.makeStream()
         let (work, finish) = AsyncStream<Void>.makeStream()
+        // Cancelling the factory must not resume its stream waiter while the synchronous
+        // cancellation handler is still running and the task holds its cancellation lock.
+        let gate = Task { for await _ in work {} }
         let release = DispatchSemaphore(value: 0)
         let owner = AsyncProvider.session(context: 1) { value in
             await withTaskCancellationHandler {
                 signal.finish()
-                for await _ in work {}
+                await gate.value
                 return value
             } onCancel: {
                 didCancel.finish()
@@ -167,7 +193,7 @@ struct AsyncDependencyTests {
         }
         let pending = Task { try await owner.provider() }
         for await _ in started {}
-        let logout = Task { await owner.invalidate() }
+        let logout = startBlockingCleanup(owner)
         for await _ in cancelling {}
         await #expect(throws: CancellationError.self) { try await pending.value }
         await #expect(throws: CancellationError.self) { try await owner.provider() }
@@ -288,7 +314,7 @@ extension AsyncDependencyTests {
         let release = DispatchSemaphore(value: 0)
         let session = AsyncProvider.session(context: Cleanup(signal, release)) { $0 }
         if prewarm { _ = try await session.provider() }
-        let logout = Task { await session.invalidate() }
+        let logout = startBlockingCleanup(session)
         let timeout = Task {
             try await Task.sleep(nanoseconds: 3_000_000_000)
             Issue.record("The provider retained closed state.")
