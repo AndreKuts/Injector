@@ -4,7 +4,7 @@ Keep the library small, preserve source compatibility and reproduce behavior cha
 
 ## Change workflow
 
-1. Inspect the working tree before editing and preserve existing changes. Keep the public API, both package manifests and deployment targets compatible.
+1. Inspect the working tree before editing and preserve existing changes. Preserve source compatibility within a major version and keep both manifests aligned.
 2. Obtain maintainer approval before introducing breaking changes or new required dependencies, committing changes or publishing a release.
 3. For a defect, write a failing test first and make the smallest change that fixes it.
 4. Run the [automated checks](#automated-checks) and complete the [manual review](#manual-review). Report any checks you could not run.
@@ -13,8 +13,8 @@ Keep the library small, preserve source compatibility and reproduce behavior cha
 
 | Term         | Meaning                                                                     |
 | ------------ | --------------------------------------------------------------------------- |
-| Key          | The declared base type and an optional name.                                |
-| Registration | The factory or instance associated with a key.                              |
+| Key          | A typed identity shared between registration and lookup.                    |
+| Registration | The factory, instance or scope input associated with a key.                 |
 | Builder      | A mutable set of registrations used to build graphs.                        |
 | Graph        | A snapshot of registrations with its own singleton cache.                   |
 | Resolver     | A synchronous view of a graph in one scope.                                 |
@@ -23,7 +23,7 @@ Keep the library small, preserve source compatibility and reproduce behavior cha
 | Lookup       | A request for a service by key. Resolution includes its dependencies.       |
 | Provider     | A typed asynchronous operation. A shared provider caches its first success. |
 
-Use **mutable container** for `DependencyInjector` or `AsyncDependencyInjector`. The global registry holds container bindings. A registration lives inside a builder or a container.
+A builder installs registrations and snapshots them into independent graphs. Keep registration code at the application boundary. Pass a single immutable input to each session.
 
 ## Code and comments
 
@@ -38,34 +38,36 @@ Use **mutable container** for `DependencyInjector` or `AsyncDependencyInjector`.
 
 Use Swift Testing. Name suites after the contract and tests after the expected outcome. Verify values, identity, errors and resource release through public behavior. Prefer controlled events to delays. A timeout may bound a failing test.
 
-Use independent graphs for concurrent scenarios. Keep global registry overrides in the serialized property wrapper suite and restore both bindings when changed. Use an isolated process for intentional traps. Keep examples runnable with public imports and synthetic data. Never print client payloads, registration names or arbitrary errors in default diagnostics.
+Use independent graphs for concurrent scenarios. Test both account access orders, missing inputs, session invalidation, cancellation and resource release. Include a failing or negative compile case for changes to actor boundaries. Keep examples runnable with public imports and synthetic data. Never print client payloads, registration names or arbitrary errors in default diagnostics.
 
 ## Automated checks
 
 Use the Xcode toolchain selected for the project. Run these commands at the repository root on macOS.
 
 ```sh
-xcrun swift-format format -i -r Sources Tests Examples/Sources Package*.swift Examples/Package.swift
-xcrun swift-format lint --strict -r Sources Tests Examples/Sources Package*.swift Examples/Package.swift
+xcrun swift-format format -i -r Sources Tests Examples/Sources Scripts/Fixtures Package*.swift Examples/Package.swift
+xcrun swift-format lint --strict -r Sources Tests Examples/Sources Scripts/Fixtures Package*.swift Examples/Package.swift
 git diff --check
-swift test --enable-code-coverage
+xcrun swift test -Xswiftc -warnings-as-errors --enable-code-coverage
 python3 Scripts/check-package.py
-swift test -c release
-swift test --sanitize=thread --skip LegacyPreconditionTests
-swift run --package-path Examples Client
-swift run --package-path Examples -c release Benchmarks
-swift package diagnose-api-breaking-changes 1.2.0
+xcrun swift test -c release -Xswiftc -warnings-as-errors
+xcrun swift test --sanitize=thread -Xswiftc -warnings-as-errors
+python3 -B Scripts/test_release.py
+python3 Scripts/check_release.py
+bash Scripts/check-migration.sh
+xcrun swift run --package-path Examples Client
+xcrun swift run --package-path Examples -c release Benchmarks
 ```
 
-The [package check](Scripts/check-package.py) compares the two manifests, checks local documentation links and type-checks the Swift snippets against the Debug module. The [workflow](.github/workflows/ci.yml) runs Swift 6.2 tests on Linux and macOS. On Swift 5.9, CI builds the library and runs the same public client in Release using a temporary example manifest. SwiftPM selects the library manifest without modification.
+The [package check](Scripts/check-package.py) compares manifests, checks local links, compiles the Swift examples to object files and checks both accepted and rejected client isolation cases. If the Debug module was built with a custom scratch directory, add `--scratch-path PATH` to the Python command. Run the suite with Thread Sanitizer. The macOS precondition tests run in unsanitized Debug and Release. The exit-test helper loads the sanitizer too late to run those subprocesses. The release scripts expect a full Git clone with the 1.3.0 tag. The migration check creates disposable local Git repositories and never publishes a tag.
 
-Both macOS builds run the exit tests. Exclude that suite only from Thread Sanitizer because the Swift Testing subprocess can load the sanitizer runtime too late. Verify the remaining tests have no race reports.
+The [workflow](.github/workflows/ci.yml) runs Swift 6.2 tests on Linux, macOS and an available iPhone simulator. The macOS job requires at least 95% line coverage of the library. Swift 5.9, 6.0 and 6.1 each build a Release client against a temporary, locally tagged copy of the candidate revision. The [versioned client check](Scripts/check-client.sh) adapts the example manifest and adds an executor check. SwiftPM selects the library manifest. Run the [candidate checks](RELEASE.md#verify-the-candidate-locally) from a clean commit. When updating pinned images or checkout actions, verify the published digest or commit and run the full matrix.
 
 ## Manual review
 
-1. Inspect the complete working tree including new files. Verify lifetime, reentrancy, isolation, cancellation and error paths. A displaced value must be released outside locks and dictionary mutations.
-2. Check public signatures against the starting tree and the last release. Keep both manifests aligned. Changes to client requirements, dependencies or behavior beyond a defect require approval.
+1. Inspect the complete working tree including new files. Verify lifetime, reentrancy, isolation, cancellation and error paths. Release replaced registrations and completed factory captures outside dictionary mutations.
+2. Check public signatures against the starting tree and the last release in the same major line. Run [the baseline check](Scripts/check_release.py) with full Git history. See [release checks](RELEASE.md). Keep both manifests aligned. Changes to client requirements, dependencies or behavior beyond a defect require approval.
 3. Read every affected comment, example and diagnostic. Verify links and anchors. Confirm that the migration guide and changelog describe user-visible changes.
 4. Compare before and after on the same machine and toolchain with separate scratch directories. Measure clean, repeated and incremental builds. Run the same Release benchmark at least three times on each version.
-5. Each benchmark reports 41 measured batches after three warm-ups. Median, nearest-rank p95 and range are in nanoseconds per operation averaged over each batch. The four-reader result measures aggregate throughput. Verify checksums and report regressions as well as gains.
-6. Before publication, verify CI on the intended revision and test an external client. Confirm the tag, installation instructions and release date with the maintainer.
+5. Each benchmark reports 41 measured batches after three warm-ups. Median, nearest-rank p95 and range are in nanoseconds per operation averaged over each batch. Verify checksums and report regressions as well as gains.
+6. Before publication, verify CI on the intended revision and test an external client. Confirm the version, installation instructions and release date with the maintainer. Create the release tag from the exact commit that passed CI, record its SHA and workflow link, and keep published tags immutable. Confirm the private reporting channel and release owner before publishing.

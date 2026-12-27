@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Andrew Kuts
+// SPDX-License-Identifier: MIT
+
+import Injector
+import InjectorUI
+
+private let title = DependencyKey<String>()
+private let local = DependencyKey<Mutable>()
+
+private struct PublicProfile: Sendable {
+    func name() -> String { "Store" }
+}
+
+private final class Mutable {
+    var count = 0
+}
+
+private struct Worker: Sendable {
+    @Injector
+    private var profile: PublicProfile
+
+    @Injector(title)
+    var text: String
+
+    @Injector(title)
+    var checked
+
+    func name() -> String { profile.name() + text }
+}
+
+#if NONSENDABLE_PROPERTY
+    private struct Consumer {
+        @Injector
+        var value: Mutable
+    }
+#elseif NONSENDABLE_KEY
+    private struct Consumer: Sendable {
+        @Injector(local)
+        var value: Mutable
+    }
+#elseif MUTABLE_ACTOR_KEY
+    private actor Consumer {
+        @Injector(local)
+        var value: Mutable
+
+        func increment() { value.count += 1 }
+    }
+#elseif MUTABLE_ACTOR_INFERRED
+    private actor Consumer {
+        @Injector(local)
+        var value
+
+        func increment() throws { try value().count += 1 }
+    }
+#elseif MISMATCHED_KEY
+    private struct Consumer {
+        @Injector(title)
+        var value: Int
+    }
+#elseif INJECT_ASYNC
+    private func makeWorker(in scope: Resolver) throws -> Worker {
+        try scope.inject {
+            await Task.yield()
+            return Worker()
+        }
+    }
+#else
+    private func checkProperty(in scope: Resolver, state: Mutable) async throws {
+        #if MUTABLE_REGISTRATION
+            InjectorRegistry.inject(state)
+        #elseif WRONG_REGISTRY_TYPE
+            InjectorRegistry.inject(1, as: String.self)
+        #elseif MUTABLE_LOOKUP
+            let _: Mutable = try DependencyInjector().extractThrows()
+        #elseif MUTABLE_FACTORY_RESULT
+            DependencyInjector().inject(for: .factory) { _ in Mutable() }
+        #elseif MUTABLE_FACTORY_CAPTURE
+            DependencyInjector().inject(for: .factory) { _ in state.count }
+        #elseif WRONG_PROPERTY_TYPE
+            let worker = try scope.inject { Worker() }
+            let _: Int = worker.text
+        #else
+            InjectorRegistry.inject(PublicProfile())
+            let worker = try scope.inject { Worker() }
+            _ = try worker.checked()
+            _ = await Task.detached { worker.name() }.value
+        #endif
+    }
+#endif

@@ -4,6 +4,7 @@
 import Dispatch
 import Injector
 
+struct Account: Sendable { let id: Int }
 struct Client { let id: Int }
 struct Repository { let client: Client }
 
@@ -11,6 +12,16 @@ final class Screen {
     let repository: Repository
 
     init(repository: Repository) { self.repository = repository }
+}
+
+enum Keys {
+    static let client = DependencyKey<Client>()
+    static let repository = DependencyKey<Repository>()
+    static let screen = DependencyKey<Screen>()
+    static let account = DependencyKey<Account>()
+    static let scoped = DependencyKey<Client>()
+    static let optional = DependencyKey<Client??>()
+    static let transient = DependencyKey<Client>()
 }
 
 // Both paths pass a reference across the same optimization boundary.
@@ -24,10 +35,22 @@ func read(_ screen: Screen) -> Int { screen.repository.client.id }
 
 func configure(_ id: Int) throws -> Resolver {
     let builder = ContainerBuilder()
-    try builder.register(Client.self, lifetime: .singleton) { _ in Client(id: id) }
-    try builder.register(Repository.self) { Repository(client: try $0.resolve(Client.self)) }
-    try builder.register(Screen.self) { Screen(repository: try $0.resolve(Repository.self)) }
+    try builder.register(Keys.client, lifetime: .singleton) { _ in Client(id: id) }
+    try builder.register(Keys.repository) { Repository(client: try $0.resolve(Keys.client)) }
+    try builder.register(Keys.screen) { Screen(repository: try $0.resolve(Keys.repository)) }
     return builder.build()
+}
+
+func chain(depth: Int) throws -> (Resolver, DependencyKey<Int>) {
+    let keys = (0..<depth).map { _ in DependencyKey<Int>() }
+    let builder = ContainerBuilder()
+    for index in keys.indices {
+        try builder.register(keys[index]) { resolver in
+            if index == depth - 1 { return 1 }
+            return 1 + (try resolver.resolve(keys[index + 1]))
+        }
+    }
+    return (builder.build(), keys[0])
 }
 
 func measure(
@@ -66,47 +89,74 @@ func measureLookup(
     }
 }
 
-// The benchmark shares only a synchronized registry with one immutable value.
-final class SharedReads: @unchecked Sendable {
-    private let container = DependencyInjector()
-
-    init() { container.inject(for: .singleton) { _ in Client(id: 1) } }
-
-    func run(_ count: Int) {
-        var checksum = 0
-        for _ in 0..<count { checksum += (container.extract() as Client).id }
-        precondition(checksum == count)
-    }
-}
-
 let graph = try configure(1)
-let legacy = DependencyInjector()
-legacy.inject(for: .both) { _ in Client(id: 1) }
+let sessions = ContainerBuilder()
+try sessions.registerScopeInput(Keys.account)
+try sessions.register(Keys.scoped, lifetime: .scoped) { resolver in
+    Client(id: try resolver.resolve(Keys.account).id)
+}
+try sessions.register(Keys.transient) { _ in Client(id: 1) }
+try sessions.register(Keys.optional, instance: Client(id: 1))
+let application = sessions.build()
+let session = try application.makeScope(with: Keys.account, value: Account(id: 1))
+
 let failing = ContainerBuilder()
-try failing.register(Screen.self) { Screen(repository: try $0.resolve(Repository.self)) }
-try failing.register(Repository.self) { Repository(client: try $0.resolve(Client.self)) }
+try failing.register(Keys.screen) { Screen(repository: try $0.resolve(Keys.repository)) }
+try failing.register(Keys.repository) { Repository(client: try $0.resolve(Keys.client)) }
 let incomplete = failing.build()
+
 print("Operation | Batch size | Median ns/op | p95 ns/op | Range ns/op")
 measureLookup("Direct construction", varyingID: true) { read(direct($0)) }
 try measureLookup("Build and resolve", count: 1_000, varyingID: true) {
-    try read(configure($0).resolve(Screen.self))
+    try read(configure($0).resolve(Keys.screen))
 }
-try measureLookup("Cached singleton") { _ in try graph.resolve(Client.self).id }
-try measureLookup("Nested optional") { _ in try graph.resolve(Client??.self)??.id ?? 0 }
-try measureLookup("Three services") { _ in try read(graph.resolve(Screen.self)) }
-measureLookup("Legacy singleton") { _ in (legacy.extract(from: .singleton) as Client).id }
-measureLookup("Legacy factory") { _ in (legacy.extract(from: .factory) as Client).id }
-try measureLookup("Missing dependency path", count: 500) { _ in
+try measureLookup("Cached singleton") { _ in try graph.resolve(Keys.client).id }
+try measureLookup("Single factory") { _ in try application.resolve(Keys.transient).id }
+try measureLookup("Cached scoped service") { _ in try session.resolve(Keys.scoped).id }
+try measureLookup("Scope with input and first lookup", count: 1_000, varyingID: true) { id in
+    try application.makeScope(with: Keys.account, value: Account(id: id)).resolve(Keys.scoped).id
+}
+try measureLookup("Nested optional") { _ in try application.resolve(Keys.optional)??.id ?? 0 }
+try measureLookup("Three services") { _ in try read(graph.resolve(Keys.screen)) }
+
+for depth in [12, Resolver.maximumFactoryDepth] {
+    let (resolver, entry) = try chain(depth: depth)
+    try measureLookup("Chain of \(depth) factories", count: 4_096 / depth) { _ in
+        try resolver.resolve(entry) == depth ? 1 : 0
+    }
+}
+let rejectedDepth = Resolver.maximumFactoryDepth + 1
+let (tooDeep, entry) = try chain(depth: rejectedDepth)
+try measureLookup("Depth limit and path", count: 64) { _ in
     do {
-        _ = try incomplete.resolve(Screen.self)
+        _ = try tooDeep.resolve(entry)
         return 0
     } catch let error as ResolutionError {
-        return error.path == ["Screen", "Repository", "Client"] ? 1 : 0
+        return error.kind == .depthLimitExceeded && error.steps.count == rejectedDepth ? 1 : 0
+    }
+}
+try measureLookup("Missing dependency path", count: 500) { _ in
+    do {
+        _ = try incomplete.resolve(Keys.screen)
+        return 0
+    } catch let error as ResolutionError {
+        return error.kind == .missingRegistration && error.path.count == 3 ? 1 : 0
     }
 }
 
-let readers = SharedReads()
-measure("Legacy singleton, four readers", count: 20_000, expected: 20_000) {
-    DispatchQueue.concurrentPerform(iterations: 4) { _ in readers.run(5_000) }
-    return 20_000
+// Reuse the configured builder. Snapshot timing includes the first lookup and teardown.
+for width in [1_000, 10_000] {
+    let builder = ContainerBuilder()
+    let keys = (0..<width).map { _ in DependencyKey<Int>() }
+    for (index, key) in keys.enumerated() {
+        try builder.register(key, lifetime: .singleton) { _ in index }
+    }
+    try measureLookup("Snapshot and first lookup (\(width) keys)", count: 100_000 / width, varyingID: true) {
+        try builder.build().resolve(keys[$0])
+    }
+    let wide = builder.build()
+    for key in keys { _ = try wide.resolve(key) }
+    try measureLookup("Cached sweep (\(width) keys)", count: width, varyingID: true) {
+        try wide.resolve(keys[$0])
+    }
 }

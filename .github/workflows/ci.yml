@@ -6,58 +6,91 @@ permissions:
 
 jobs:
   compatibility:
-    name: Swift 5.9 release client
+    name: Swift ${{ matrix.swift }} release client
     runs-on: ubuntu-24.04
-    container: swift:5.9
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - swift: "5.9"
+            image: swift:5.9@sha256:006635153a77dfc9d096dfc954b362d9017f1560d74c357100b50429bf5174c7
+          - swift: "6.0"
+            image: swift:6.0@sha256:2534616661192dcd95b129fa6f6a2b776ec1b3f38e31ef758f20f5b986d4f222
+          - swift: "6.1"
+            image: swift:6.1@sha256:2f011429ef0f255f22fab7f0860c613a669b7d770ac69d2477c8d76df724288e
+    container: ${{ matrix.image }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: swift --version | grep -E 'Swift version 5\.9([. ]|$)'
-      - name: Build the library and run the public client
-        run: |
-          # Adapt only the example manifest. SwiftPM must select the library manifest itself.
-          client="$(mktemp -d ./compatibility.XXXXXXXX)"
-          cp -R Examples/Sources "$client/"
-          sed '1s/6\.2/5.9/' Examples/Package.swift > "$client/Package.swift"
-          swift run --package-path "$client" -c release Client
+      - run: swift --version | grep -F 'Swift version ${{ matrix.swift }}'
+      - name: Resolve a versioned dependency and run the public client
+        run: bash Scripts/check-client.sh 2.0.0-rc.1 --compatibility
 
   linux:
     name: Swift 6.2 on Linux
     runs-on: ubuntu-24.04
-    container: swift:6.2
+    timeout-minutes: 20
+    container: swift:6.2@sha256:0c3cb5ee1d26d362bed002529027e9eda5389bd67319a2bb0734ede78be6e122
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - run: swift --version | grep -E 'Swift version 6\.2([. ]|$)'
-      - run: swift test
+      - run: swift test -Xswiftc -warnings-as-errors
+      - name: Check documentation and Swift 6 isolation
+        run: |
+          if ! command -v python3 >/dev/null; then
+            apt-get update
+            apt-get install -y --no-install-recommends python3
+          fi
+          python3 Scripts/check-package.py
 
   apple:
     name: Swift 6.2 on Apple platforms
     runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Prepare the verification report
+        run: |
+          mkdir -p "$RUNNER_TEMP/injector-report"
+          echo "REPORT=$RUNNER_TEMP/injector-report" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF_TYPE" == tag && "${{ github.event.forced }}" == true ]]; then
+            echo "::error::A release tag was moved. Use a new version."
+            exit 1
+          fi
       - name: Verify the compiler and SDKs
         run: |
-          xcodebuild -version
-          xcodebuild -showsdks
+          { xcodebuild -version; xcodebuild -showsdks; xcrun swift --version; } | tee "$REPORT/toolchain.txt"
           xcrun swift --version | grep -E 'Swift version 6\.2([. ]|$)'
+      - name: Check revision, previous stable API and release tooling
+        run: |
+          python3 -B Scripts/test_release.py
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v?2\. ]]; then
+            args=(--candidate "$GITHUB_REF_NAME")
+          fi
+          python3 Scripts/check_release.py "${args[@]}" 2>&1 | tee "$REPORT/api.log"
       - name: Check formatting and public documentation
         run: |
           git show --check --format= HEAD
-          xcrun swift-format lint --strict -r Sources Tests Examples/Sources Package*.swift Examples/Package.swift
-      - run: xcrun swift test --enable-code-coverage
+          xcrun swift-format lint --strict -r Sources Tests Examples/Sources Scripts/Fixtures Package*.swift Examples/Package.swift
+      - run: xcrun swift test -Xswiftc -warnings-as-errors --enable-code-coverage 2>&1 | tee "$REPORT/debug.log"
       - name: Check manifests and documentation examples
         run: python3 Scripts/check-package.py
       - name: Report library line coverage
         run: |
-          python3 - "$(xcrun swift test --show-codecov-path)" <<'PY'
+          python3 - "$(xcrun swift test --show-codecov-path)" <<'PY' | tee -a "$REPORT/coverage.txt" "$GITHUB_STEP_SUMMARY"
           import json
           import sys
           from pathlib import Path
@@ -67,25 +100,66 @@ jobs:
               file["summary"]["lines"]
               for report in data
               for file in report["files"]
-              if "/Sources/Injector/" in file["filename"]
+              if any(f"/Sources/{module}/" in file["filename"] for module in ("Injector", "InjectorUI"))
           ]
           covered = sum(item["covered"] for item in lines)
           total = sum(item["count"] for item in lines)
           if not total:
               sys.exit("Missing Injector coverage data")
-          print(f"Injector line coverage {covered}/{total} ({covered / total:.1%})")
+          print(f"Injector line coverage {covered}/{total} ({covered / total:.2%})")
+          if covered / total < 0.95:
+              sys.exit("Injector line coverage fell below 95%")
           PY
-      - run: xcrun swift test -c release
-      # Swift Testing subprocesses can load the sanitizer too late. Both builds above run the exit tests.
-      - run: xcrun swift test --sanitize=thread --skip LegacyPreconditionTests
+      - run: xcrun swift test -c release -Xswiftc -warnings-as-errors 2>&1 | tee "$REPORT/release.log"
+      - run: xcrun swift test --sanitize=thread -Xswiftc -warnings-as-errors 2>&1 | tee "$REPORT/tsan.log"
+      - name: Run the tests on iOS
+        run: |
+          device="$(python3 Scripts/ios_simulator.py)"
+          xcodebuild -quiet -toolchain XcodeDefault -scheme Injector-Package \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/Injector.xcresult" CODE_SIGNING_ALLOWED=NO test \
+            2>&1 | tee "$REPORT/ios-simulator.log"
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/Injector.xcresult" \
+            > "$REPORT/ios-tests.json"
+          python3 Scripts/ios_simulator.py --summary "$REPORT/ios-tests.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - run: xcrun swift run --package-path Examples Client
-      - run: xcrun swift build --package-path Examples -c release --product Benchmarks
-      - run: xcrun swift package diagnose-api-breaking-changes 1.2.0
+      - name: Check both products as a versioned external dependency
+        run: bash Scripts/check-client.sh 2.0.0-rc.1
+      - name: Check transitive SwiftPM constraints, upgrade and rollback
+        run: bash Scripts/check-migration.sh 2>&1 | tee "$REPORT/migration.log"
+      - name: Run Release benchmarks and retain the measurements
+        run: |
+          echo '### Injector Release benchmarks' >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          xcrun swift run --package-path Examples -c release Benchmarks | tee -a "$REPORT/benchmarks.txt" "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
       - name: Build for all declared Apple platforms
         run: |
-          for destination in 'generic/platform=iOS Simulator' 'generic/platform=watchOS Simulator' \
-            'generic/platform=tvOS Simulator' 'platform=macOS,variant=Mac Catalyst,arch=arm64' \
-            'platform=macOS,arch=arm64'; do
-            xcodebuild -quiet -scheme Injector -configuration Release -destination "$destination" \
-              CODE_SIGNING_ALLOWED=NO build
+          build_apple_destination() {
+            local destination="$1"
+            shift
+            local log="$REPORT/${destination//[^a-zA-Z0-9]/-}.log"
+            echo "Building for $destination"
+            "$@" 2>&1 | tee "$log"
+            if grep -Eiq '(^|[[:space:]])warning:' "$log"; then
+              echo "::error::Warnings building for $destination (log $log)"
+              exit 1
+            fi
+          }
+          # SwiftPM selects the native macOS target without matching Mac Catalyst destinations.
+          build_apple_destination macOS xcrun swift build -c release --target InjectorUI
+
+          # Catalyst looks for Swift libraries in the primary toolchain. Metal has none.
+          for destination in 'generic/platform=iOS' 'generic/platform=iOS Simulator' 'generic/platform=watchOS Simulator' \
+            'generic/platform=tvOS Simulator' 'platform=macOS,variant=Mac Catalyst,arch=arm64'; do
+            build_apple_destination "$destination" xcodebuild -quiet -toolchain XcodeDefault \
+              -scheme InjectorUI -configuration Release -destination "$destination" CODE_SIGNING_ALLOWED=NO build
           done
+      - name: Retain verification logs for this revision
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: injector-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/injector-report/
+          retention-days: 14
+          if-no-files-found: warn

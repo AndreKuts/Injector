@@ -1,28 +1,55 @@
 // Copyright (c) 2025 Andrew Kuts
 // SPDX-License-Identifier: MIT
 
-struct ServiceKey: Hashable, Sendable {
-    let type: Any.Type
-    let name: String?
+/// A stable identity whose value type is fixed at declaration.
+///
+/// Declare each key once. Keep its static type from registration through lookup.
+/// Do not erase keys to `Any` and cast them back to another specialization.
+public final class DependencyKey<Value>: Sendable {
+    let identity: ServiceKey
 
-    init(_ type: Any.Type, _ name: String?) {
-        self.type = baseType(type)
-        self.name = name
-    }
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.type == rhs.type && lhs.name == rhs.name
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(ObjectIdentifier(type))
-        hasher.combine(name)
+    /// Creates an independent key. The optional label is private diagnostic context only.
+    public init(_ label: String? = nil) {
+        identity = ServiceKey(label)
     }
 }
 
+final class ServiceKey: Sendable, Hashable {
+    let label: String?
+
+    init(_ label: String? = nil) {
+        self.label = label
+    }
+
+    static func == (lhs: ServiceKey, rhs: ServiceKey) -> Bool { lhs === rhs }
+
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+}
+
 struct Registration {
+    enum Source {
+        case instance(any StoredDependency)
+        case factory((Resolver) throws -> (any StoredDependency)?)
+        case scopeInput
+    }
+
     let lifetime: Lifetime
     let file: String
     let line: UInt
-    let make: (Resolver) throws -> Any?
+    var source: Source
+}
+
+// Box the exact declared value once. No conversion of the payload or lookup by runtime type.
+protocol StoredDependency {
+    var resource: (any ScopeResource)? { get }
+}
+
+struct Stored<Value>: StoredDependency {
+    let value: Value
+    var resource: (any ScopeResource)? { value as? any ScopeResource }
+
+    init?(_ value: Value) {
+        guard !isDeclaredNil(value) else { return nil }
+        self.value = value
+    }
 }

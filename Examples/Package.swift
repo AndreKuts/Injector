@@ -6,7 +6,15 @@ let package = Package(
     platforms: [.macOS(.v13)],
     dependencies: [.package(name: "Injector", path: "..")],
     targets: [
-        .executableTarget(name: "Client", dependencies: [.product(name: "Injector", package: "Injector")]),
+        .target(name: "ProfileFeature"),
+        .executableTarget(
+            name: "Client",
+            dependencies: [
+                "ProfileFeature",
+                .product(name: "Injector", package: "Injector"),
+                .product(name: "InjectorUI", package: "Injector"),
+            ]
+        ),
         .executableTarget(
             name: "Benchmarks",
             dependencies: [.product(name: "Injector", package: "Injector")]

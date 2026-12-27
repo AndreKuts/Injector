@@ -1,0 +1,306 @@
+// Copyright (c) 2026 Andrew Kuts
+// SPDX-License-Identifier: MIT
+
+import Dispatch
+import Injector
+import Testing
+
+@Suite
+struct AsyncDependencyTests {
+    private actor Peer {
+        private var provider: AsyncProvider<Int>?
+
+        func set(_ provider: AsyncProvider<Int>?) { self.provider = provider }
+
+        func read() async throws -> Int {
+            guard let provider else { return 42 }
+            return try await provider()
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func independentlyStartedProvidersRejectCyclesAndCanRetry(reverse: Bool) async throws {
+        let x = Peer()
+        let y = Peer()
+        let (readyX, startX) = AsyncStream<Void>.makeStream()
+        let (readyY, startY) = AsyncStream<Void>.makeStream()
+        // Neither factory can request its peer until both attempts are running.
+        let a = AsyncProvider.session(context: x) { target in
+            startX.finish()
+            for await _ in readyY {}
+            return try await target.read()
+        }
+        let b = AsyncProvider.session(context: y) { target in
+            startY.finish()
+            for await _ in readyX {}
+            return try await target.read()
+        }
+        await x.set(b.provider)
+        await y.set(a.provider)
+        let timeout = Task {
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+            Issue.record("Independently started attempts waited for one another.")
+            await a.invalidate()
+            await b.invalidate()
+        }
+        defer { timeout.cancel() }
+        let pair = reverse ? [b.provider, a.provider] : [a.provider, b.provider]
+        let tasks = pair.map { provider in Task { try await provider() } }
+        for task in tasks {
+            do {
+                _ = try await task.value
+                Issue.record("The active wait cycle succeeded.")
+            } catch let error as ResolutionError {
+                #expect(error.kind == .circularDependency)
+                #expect(error.path.count == 3)
+                #expect(error.path.first == error.path.last)
+                #expect(Set(error.path).count == 2)
+            }
+        }
+        await x.set(nil)
+        await y.set(nil)
+        #expect(try await a.provider() == 42)
+        #expect(try await b.provider() == 42)
+    }
+
+    @Test
+    func cycleAcrossThreeResultTypesHasOneIdentifierPerAttempt() async throws {
+        let target = Peer()
+        let inner = AsyncProvider.shared { String(try await target.read()) }
+        let middle = AsyncProvider.shared { try await inner().utf8.count == 2 }
+        let outer = AsyncProvider.session(context: middle) { check in try await check() ? 1 : 0 }
+        await target.set(outer.provider)
+        let timeout = Task {
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+            Issue.record("A cycle through multiple result types went undetected.")
+            await outer.invalidate()
+        }
+        defer { timeout.cancel() }
+        do {
+            _ = try await outer.provider()
+            Issue.record("Expected a dependency cycle.")
+        } catch let error as ResolutionError {
+            #expect(error.kind == .circularDependency)
+            #expect(error.path.count == 4)
+            #expect(Set(error.path).count == 3)
+            #expect(error.path.first == error.path.last)
+        }
+        await target.set(nil)
+        #expect(try await outer.provider() == 1)
+    }
+
+    @Test
+    func aChildCanOutliveItsOriginatingAttempt() async throws {
+        let (work, release) = AsyncStream<Void>.makeStream()
+        let leaf = AsyncProvider.shared { 7 }
+        let parent = AsyncProvider.shared {
+            Task {
+                for await _ in work {}
+                return try await leaf()
+            }
+        }
+        let child = try await parent()
+        release.finish()
+        #expect(try await child.value == 7)
+    }
+
+    @Test
+    func cancelledWaitIsRemovedBeforeTheDependentCanCallBack() async throws {
+        let link = Peer()
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let (cancelled, didCancel) = AsyncStream<Void>.makeStream()
+        let (callingBack, callback) = AsyncStream<Void>.makeStream()
+        let (finishA, release) = AsyncStream<Void>.makeStream()
+        let b = AsyncProvider.shared {
+            signal.finish()
+            for await _ in cancelled {}
+            callback.finish()
+            return try await link.read()
+        }
+        let a = AsyncProvider.shared {
+            let nested = Task { try await b() }
+            for await _ in started {}
+            nested.cancel()
+            await #expect(throws: CancellationError.self) { try await nested.value }
+            didCancel.finish()
+            for await _ in finishA {}
+            return 42
+        }
+        await link.set(a)
+        let timeout = Task {
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+            Issue.record("A cancelled nested wait blocked its callback.")
+            signal.finish()
+            didCancel.finish()
+            callback.finish()
+            release.finish()
+        }
+        defer { timeout.cancel() }
+        let first = Task { try await a() }
+        for await _ in callingBack {}
+        // At this point A depends only on this controller, so B can safely wait for A.
+        let second = Task { try await b() }
+        release.finish()
+        #expect(try await first.value == 42)
+        #expect(try await second.value == 42)
+        await link.set(nil)
+    }
+
+    @Test
+    func slowCancellationHandlerDoesNotHoldTheResource() async {
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let (cancelling, didCancel) = AsyncStream<Void>.makeStream()
+        let (work, finish) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let owner = AsyncProvider.session(context: 1) { value in
+            await withTaskCancellationHandler {
+                signal.finish()
+                for await _ in work {}
+                return value
+            } onCancel: {
+                didCancel.finish()
+                // A third-party operation can synchronously wait for its own cleanup.
+                if release.wait(timeout: .now() + 3) == .timedOut {
+                    Issue.record("A cancellation handler blocked pending or future calls.")
+                }
+            }
+        }
+        let pending = Task { try await owner.provider() }
+        for await _ in started {}
+        let logout = Task { await owner.invalidate() }
+        for await _ in cancelling {}
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        await #expect(throws: CancellationError.self) { try await owner.provider() }
+        await owner.invalidate()
+        release.signal()
+        finish.finish()
+        await logout.value
+    }
+}
+
+extension AsyncDependencyTests {
+    @Test
+    func removingOneOfTwoNestedWaitsRetainsTheOtherDependency() async throws {
+        let link = Peer()
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let (attaching, attach) = AsyncStream<Void>.makeStream()
+        let (work, release) = AsyncStream<Void>.makeStream()
+        let b = AsyncProvider.session(context: link) { target in
+            signal.finish()
+            for await _ in work {}
+            return try await target.read()
+        }
+        let a = AsyncProvider.shared {
+            let first = Task { try await b.provider() }
+            for await _ in started {}
+            let second = Task {
+                attach.finish()
+                return try await b.provider()
+            }
+            for await _ in attaching {}
+            first.cancel()
+            await #expect(throws: CancellationError.self) { try await first.value }
+            release.finish()
+            return try await second.value
+        }
+        await link.set(a)
+        let timeout = Task {
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+            Issue.record("Cancelling one child removed the dependency of the other.")
+            await b.invalidate()
+        }
+        defer { timeout.cancel() }
+        do {
+            _ = try await a()
+            Issue.record("The remaining nested wait formed a cycle.")
+        } catch let error as ResolutionError {
+            #expect(error.kind == .circularDependency)
+        }
+        await link.set(nil)
+    }
+
+    @Test
+    func sharedLeafAcrossMultipleActiveFactoriesIsAcyclic() async throws {
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let (work, finish) = AsyncStream<Void>.makeStream()
+        let leaf = AsyncProvider.shared {
+            signal.finish()
+            for await _ in work {}
+            return 10
+        }
+        let left = AsyncProvider.shared { try await leaf() + 1 }
+        let right = AsyncProvider.shared { try await leaf() + 2 }
+        let top = AsyncProvider.shared {
+            async let x = left()
+            async let y = right()
+            return try await x + y
+        }
+        let pending = Task { try await top() }
+        for await _ in started {}
+        finish.finish()
+        #expect(try await pending.value == 23)
+        #expect(try await leaf() == 10)
+    }
+
+    @Test(arguments: [false, true])
+    func explicitPriorityAppliesEvenWhenAPrefetchStartsWork(session: Bool) async throws {
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let factory: @Sendable () async throws -> TaskPriority = {
+            let priority = Task.currentPriority
+            signal.finish()
+            return priority
+        }
+        let provider: AsyncProvider<TaskPriority>
+        if session {
+            provider =
+                AsyncProvider.session(context: 1, priority: .high) { _ in try await factory() }.provider
+        } else {
+            provider = AsyncProvider.shared(priority: .high, factory)
+        }
+        let prefetch = Task.detached(priority: .background) { try await provider() }
+        for await _ in started {}
+        #expect(try await prefetch.value == .high)
+        #expect(try await provider() == .high)
+    }
+}
+
+extension AsyncDependencyTests {
+    private final class Cleanup: Sendable {
+        let executing: AsyncStream<Void>.Continuation
+        let release: DispatchSemaphore
+
+        init(_ executing: AsyncStream<Void>.Continuation, _ release: DispatchSemaphore) {
+            self.executing = executing
+            self.release = release
+        }
+
+        deinit {
+            executing.finish()
+            if release.wait(timeout: .now() + 3) == .timedOut {
+                Issue.record("Releasing an idle factory or cached result blocked provider bookkeeping.")
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func releasingClientStateDuringInvalidationDoesNotBlockOtherProviders(prewarm: Bool) async throws {
+        let (executing, signal) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let session = AsyncProvider.session(context: Cleanup(signal, release)) { $0 }
+        if prewarm { _ = try await session.provider() }
+        let logout = Task { await session.invalidate() }
+        let timeout = Task {
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+            Issue.record("The provider retained closed state.")
+            signal.finish()
+            release.signal()
+        }
+        defer { timeout.cancel() }
+        for await _ in executing {}
+        let other = AsyncProvider.shared { 7 }
+        #expect(try await other() == 7)
+        await #expect(throws: CancellationError.self) { try await session.provider() }
+        release.signal()
+        await logout.value
+    }
+}

@@ -20,12 +20,14 @@ struct AsyncProviderTests {
     @Test
     func registersProviderWithResolvedInputs() async throws {
         let builder = ContainerBuilder()
-        try builder.register(Counter.self, instance: Counter())
-        try builder.register(AsyncProvider<Int>.self) { graph in
-            let counter = try graph.resolve(Counter.self)
+        let counterKey = DependencyKey<Counter>()
+        let providerKey = DependencyKey<AsyncProvider<Int>>()
+        try builder.register(counterKey, instance: Counter())
+        try builder.register(providerKey) { graph in
+            let counter = try graph.resolve(counterKey)
             return AsyncProvider { await counter.next() }
         }
-        let provider = try builder.build().resolve(AsyncProvider<Int>.self)
+        let provider = try builder.build().resolve(providerKey)
         #expect(try await provider() == 1)
         #expect(try await provider() == 2)
     }

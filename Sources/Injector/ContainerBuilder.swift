@@ -6,7 +6,7 @@ public enum Lifetime: Sendable {
     /// Shares the first successful result across the graph.
     case singleton
 
-    /// Caches the first successful result in the current scope.
+    /// Caches the first successful result in the current scope until closure.
     case scoped
 
     /// Invokes the factory on every lookup.
@@ -15,73 +15,78 @@ public enum Lifetime: Sendable {
 
 /// A mutable set of registrations that produces independent graphs.
 ///
-/// Configure the builder in one isolation domain. Call ``build()`` to create a ``Resolver``.
+/// Keep configuration and all scopes of a graph in one isolation domain.
 public final class ContainerBuilder {
     private var registrations: [ServiceKey: Registration] = [:]
 
     /// Creates a builder with no registrations.
     public init() {}
 
-    /// Registers an existing value shared by every graph built from this registration.
+    /// Registers a non-nil value shared by every snapshot containing this registration.
     ///
-    /// - Throws: ``ResolutionError`` for a duplicate key or incompatible metatype.
-    public func register<T>(
-        _ type: T.Type,
-        name: String? = nil,
-        instance: T,
+    /// Supplied instances are owned by the caller. Closing a scope never invalidates them.
+    /// - Throws: `ResolutionError` for a duplicate key or a declared nil value.
+    public func register<Value>(
+        _ key: DependencyKey<Value>,
+        instance: Value,
         replacing: Bool = false,
         file: String = #fileID,
         line: UInt = #line
     ) throws {
-        try register(
-            type,
-            name: name,
-            lifetime: .singleton,
-            replacing: replacing,
-            file: file,
-            line: line
-        ) { _ in instance }
+        guard let stored = Stored(instance) else {
+            throw ResolutionError(.invalidValue, key: key.identity, file: file, line: line)
+        }
+        let entry = Registration(lifetime: .singleton, file: file, line: line, source: .instance(stored))
+        try install(entry, for: key.identity, replacing: replacing)
     }
 
-    /// Registers a factory that runs on the first lookup or on every lookup, depending on its lifetime.
+    /// Registers a throwing factory whose result must match the key's value type.
     ///
-    /// A key combines the base type and optional name. Set `replacing` to replace a duplicate.
-    /// The supplied metatype must match the declared result type exactly.
-    ///
-    /// - Throws: ``ResolutionError`` if the registration is invalid. The previous entry stays intact.
-    public func register<T>(
-        _ type: T.Type,
-        name: String? = nil,
+    /// Singleton factories receive a restricted view with no access to session state.
+    /// A scoped factory transfers ownership of its result to the scope. Return a fresh
+    /// `ScopeResource` per scope to receive automatic invalidation on close.
+    /// - Throws: `ResolutionError` if the same key was already registered without replacement.
+    public func register<Value>(
+        _ key: DependencyKey<Value>,
         lifetime: Lifetime = .factory,
         replacing: Bool = false,
         file: String = #fileID,
         line: UInt = #line,
-        factory: @escaping (Resolver) throws -> T
+        factory: @escaping (Resolver) throws -> Value
     ) throws {
-        let key = ServiceKey(type, name)
-        let registration = Registration(lifetime: lifetime, file: file, line: line) { resolver in
-            baseValue(try factory(resolver))
-        }
-        // A `Base.Type` variable can contain `Sub.self` even when the factory returns `Base`.
-        guard ObjectIdentifier(type) == ObjectIdentifier(T.self) else {
-            throw ResolutionError(
-                .invalidMetatype,
-                path: [key],
-                registration: registration,
-                expectedType: String(reflecting: T.self),
-                actualType: String(reflecting: type)
-            )
-        }
-        if !replacing, let existing = registrations[key] {
-            throw ResolutionError(.duplicateRegistration, path: [key], registration: existing)
-        }
-        // A displaced instance or closure may reenter this builder during `deinit`.
-        let previous = registrations.updateValue(registration, forKey: key)
-        withExtendedLifetime(previous) {}
+        let entry = Registration(
+            lifetime: lifetime,
+            file: file,
+            line: line,
+            source: .factory { Stored(try factory($0)) }
+        )
+        try install(entry, for: key.identity, replacing: replacing)
     }
 
-    /// Creates a root scope with a snapshot of the current registrations and fresh caches.
+    /// Declares a caller-owned value to bind with `Resolver.makeScope(with:value:)`.
+    ///
+    /// Group immutable fields in a single context. Unbound scopes cannot read this input.
+    public func registerScopeInput<Value>(
+        _ key: DependencyKey<Value>,
+        replacing: Bool = false,
+        file: String = #fileID,
+        line: UInt = #line
+    ) throws {
+        let entry = Registration(lifetime: .scoped, file: file, line: line, source: .scopeInput)
+        try install(entry, for: key.identity, replacing: replacing)
+    }
+
+    /// Creates an independent root scope. This does not execute any factories.
     public func build() -> Resolver {
         Resolver(registrations: registrations)
+    }
+
+    private func install(_ entry: Registration, for key: ServiceKey, replacing: Bool) throws {
+        if !replacing, let existing = registrations[key] {
+            throw ResolutionError(.duplicateRegistration, key: key, registration: existing)
+        }
+        // Deinitializers can reenter the builder. Publish first, then release the old captures.
+        let previous = registrations.updateValue(entry, forKey: key)
+        withExtendedLifetime(previous) {}
     }
 }
