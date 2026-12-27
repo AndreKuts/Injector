@@ -161,7 +161,7 @@ Keep `inject` limited to synchronous construction in the resolver's isolation do
 
 The public storefront is shared. Each signed-in account supplies its own identifier. Construct each service in its scope, then pass the service to a task. Each property carries the resolved value. The resolver stays with the session owner.
 
-The Swift 6.2 example uses `nonisolated` on the service and its keys so it also works in targets with default MainActor isolation. Omit those modifiers in a target with nonisolated defaults.
+The service below owns its state in an actor. The Swift 6.2 example uses `nonisolated` on the account and its keys so they are also available in targets with default MainActor isolation. Omit those modifiers in a target with nonisolated defaults.
 
 ```swift
 nonisolated struct Account: Sendable { let id: String }
@@ -170,7 +170,7 @@ nonisolated enum AccountKeys {
     static let account = DependencyKey<Account>()
 }
 
-nonisolated struct ReceiptService: Sendable {
+actor ReceiptService {
     @Injector private var store: Profile
     @Injector(AccountKeys.account) private var account: Account
 
@@ -187,9 +187,9 @@ let alice = try accountRoot.makeScope(with: AccountKeys.account, value: Account(
 let bob = try accountRoot.makeScope(with: AccountKeys.account, value: Account(id: "Bob"))
 let first = try alice.inject { ReceiptService() }
 let second = try bob.inject { ReceiptService() }
-let task = Task.detached { first.heading() }
+let task = Task.detached { await first.heading() }
 let firstTitle = await task.value
-let secondTitle = second.heading()
+let secondTitle = await second.heading()
 precondition(firstTitle == "North Books · Alice" && secondTitle == "North Books · Bob")
 await alice.close()
 await bob.close()

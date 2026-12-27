@@ -11,7 +11,8 @@ if [[ ! "$version" =~ ^2\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
     echo "Expected a 2.x package version." >&2
     exit 1
 fi
-if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
+changes="$(git status --porcelain --untracked-files=all)"
+if [[ -n "$changes" ]]; then
     echo "The versioned client requires a clean checkout." >&2
     exit 1
 fi

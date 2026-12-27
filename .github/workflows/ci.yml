@@ -26,7 +26,12 @@ jobs:
           persist-credentials: false
       - run: swift --version | grep -F 'Swift version ${{ matrix.swift }}'
       - name: Resolve a versioned dependency and run the public client
-        run: bash Scripts/check-client.sh 2.0.0-rc.1 --compatibility
+        run: |
+          # The runner owns the checkout. The Swift container uses a different UID.
+          export GIT_CONFIG_GLOBAL="$RUNNER_TEMP/injector-client.gitconfig"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/.git"
+          bash Scripts/check-client.sh 2.0.0-rc.1 --compatibility
 
   linux:
     name: Swift 6.2 on Linux
