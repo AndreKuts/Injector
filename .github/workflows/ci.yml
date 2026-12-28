@@ -57,8 +57,8 @@ jobs:
 
   apple:
     name: Swift 6.2 on Apple platforms
-    # Exercise Task.immediate in Debug, Release and TSan on the host as well as in the simulator.
-    runs-on: macos-26
+    # Both host and simulator must support Task.immediate.
+    runs-on: macos-26-intel
     timeout-minutes: 40
     defaults:
       run:
@@ -122,18 +122,26 @@ jobs:
               sys.exit("Injector line coverage fell below 95%")
           PY
       - run: xcrun swift test -c release -Xswiftc -warnings-as-errors 2>&1 | tee "$REPORT/release.log"
-      - run: xcrun swift test --sanitize=thread -Xswiftc -warnings-as-errors 2>&1 | tee "$REPORT/tsan.log"
-      - name: Run the tests on iOS
+      - name: Run the full iOS suite with and without Thread Sanitizer
         run: |
           # Task.immediate requires iOS 26. Older runtimes cannot exercise reentrant closure.
           device="$(python3 Scripts/ios_simulator.py --minimum-major 26)"
-          xcodebuild -quiet -toolchain XcodeDefault -scheme Injector-Package \
-            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
-            -resultBundlePath "$RUNNER_TEMP/Injector.xcresult" CODE_SIGNING_ALLOWED=NO test \
-            2>&1 | tee "$REPORT/ios-simulator.log"
-          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/Injector.xcresult" \
-            > "$REPORT/ios-tests.json"
-          python3 Scripts/ios_simulator.py --summary "$REPORT/ios-tests.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          run_simulator_tests() {
+            local name="$1" sanitize="$2" derived="$RUNNER_TEMP/ios-build"
+            xcodebuild -quiet -toolchain XcodeDefault -scheme Injector-Package \
+              -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+              -derivedDataPath "$derived" -enableThreadSanitizer "$sanitize" \
+              -resultBundlePath "$RUNNER_TEMP/$name.xcresult" CODE_SIGNING_ALLOWED=NO test \
+              2>&1 | tee "$REPORT/$name.log"
+            xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/$name.xcresult" \
+              > "$REPORT/$name-tests.json"
+          }
+          run_simulator_tests ios NO
+          run_simulator_tests tsan YES
+          bundle="$RUNNER_TEMP/ios-build/Build/Products/Debug-iphonesimulator/InjectorTests.xctest"
+          xcrun otool -L "$bundle/InjectorTests" | grep -F libclang_rt.tsan_iossim | tee "$REPORT/tsan-runtime.txt"
+          python3 Scripts/ios_simulator.py --summary "$REPORT/ios-tests.json" \
+            --sanitized "$REPORT/tsan-tests.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - run: xcrun swift run --package-path Examples Client
       - name: Check both products as a versioned external dependency
         run: bash Scripts/check-client.sh "$INJECTOR_VERSION" 2>&1 | tee "$REPORT/client.log"

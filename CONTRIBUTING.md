@@ -66,6 +66,8 @@ The [workflow](.github/workflows/ci.yml) runs Swift 6.2 tests on Linux, macOS an
 
 The [SDK check](Scripts/check-sdk.sh) imports public Swift interfaces into two independent SDKs and their client. To use a second toolchain, supply `SWIFTC` and its matching `SDKROOT`. Public signature changes fail the comparison with `API/`. For an intentional change, run `bash Scripts/check-sdk.sh --update-api`, inspect both snapshot diffs and update migration notes. Commit the reviewed snapshots with the source change.
 
+Apple CI runs the full macOS Debug and Release suites, then runs the same iOS Simulator suite twice with Thread Sanitizer off and on. It verifies the sanitizer runtime is linked, rejects runtime warnings and compares both test and parameterized run counts. Also run the macOS Thread Sanitizer command above on Apple Silicon before tagging.
+
 The Release benchmarks also exercise 1, 4, 16 and 32 tasks using separate warmed providers with a fixed total operation count. Compare elapsed time per batch divided by that count. These measurements describe aggregate throughput. Use application traces to assess individual request latency.
 
 ## Manual review

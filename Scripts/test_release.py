@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from check_api import MODULES, compare, declarations
 from check_release import baseline_tag, main, previous_stable, verify_checkout
-from ios_simulator import select_device, verify_summary
+from ios_simulator import select_device, verify_pair, verify_summary
 
 
 class ReleaseTests(unittest.TestCase):
@@ -140,6 +140,19 @@ class SimulatorTests(unittest.TestCase):
 
     def test_parameterized_runs_are_distinct_from_test_count(self):
         self.assertIn("119 tests across 142 runs", verify_summary(self.summary))
+
+    def test_sanitized_suite_must_be_complete_and_warning_free(self):
+        report = self.summary
+        device = report["devicesAndConfigurations"][0]
+        self.assertIn("Thread Sanitizer", verify_pair(report, report))
+        for change in (
+            {"runtimeWarnings": ["data race"]},
+            {"totalTestCount": 118, "passedTests": 118},
+            {"devicesAndConfigurations": [{**device, "passedTests": 141}]},
+            {"result": "Failed"},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                verify_pair(report, {**report, **change})
 
     def test_empty_partial_or_unsuccessful_reports_fail(self):
         device = self.summary["devicesAndConfigurations"][0]

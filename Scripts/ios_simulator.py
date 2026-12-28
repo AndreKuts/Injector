@@ -26,7 +26,7 @@ def select_device(devices, sdk, minimum_major=0):
     return max(phones)[1]
 
 
-def verify_summary(summary):
+def test_counts(summary):
     # Xcode counts distinct tests at the top level and parameterized runs per device.
     total = summary["totalTestCount"]
     devices = summary["devicesAndConfigurations"]
@@ -40,15 +40,36 @@ def verify_summary(summary):
     runs = sum(device["passedTests"] for device in devices)
     if runs < total:
         raise ValueError("Missing iOS Simulator test runs")
+    return total, runs
+
+
+def verify_summary(summary):
+    total, runs = test_counts(summary)
     return f"iOS Simulator passed {total} tests across {runs} runs including parameterized cases"
+
+
+def verify_pair(regular, sanitized):
+    expected = test_counts(regular)
+    actual = test_counts(sanitized)
+    if sanitized.get("runtimeWarnings"):
+        raise ValueError("Runtime warnings in the Thread Sanitizer run")
+    if expected != actual:
+        raise ValueError("Thread Sanitizer must run the same number of tests and parameterized cases")
+    return f"{verify_summary(sanitized)} in both regular and Thread Sanitizer builds"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--summary", type=Path, help="Verify the JSON summary of a completed run")
+    parser.add_argument("--sanitized", type=Path, help="Compare a Thread Sanitizer run with --summary")
     parser.add_argument("--minimum-major", type=int, default=0, help="Oldest allowed simulator runtime")
     args = parser.parse_args()
     path = args.summary
+    if args.sanitized:
+        if not path:
+            parser.error("--sanitized requires --summary")
+        print(verify_pair(json.loads(path.read_bytes()), json.loads(args.sanitized.read_bytes())))
+        return
     if path:
         print(verify_summary(json.loads(path.read_text(encoding="utf-8"))))
         return
