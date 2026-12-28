@@ -57,7 +57,8 @@ jobs:
 
   apple:
     name: Swift 6.2 on Apple platforms
-    runs-on: macos-15
+    # Exercise Task.immediate in Debug, Release and TSan on the host as well as in the simulator.
+    runs-on: macos-26
     timeout-minutes: 40
     defaults:
       run:
