@@ -83,6 +83,21 @@ class ReleaseTests(unittest.TestCase):
 
 
 class InterfaceTests(unittest.TestCase):
+    def test_swift_62_feature_guards_preserve_the_wrapped_signatures(self):
+        guard = "  #if compiler(>=5.3) && $NonescapableTypes\n"
+        method = "  public func read() throws -> Swift.Int?\n"
+        property_ = "  public var value: Swift.Int? {\n    get\n  }\n"
+        guarded = guard + method + "  #endif\n" + guard + property_ + "  #endif\n"
+        self.assertEqual(declarations(guarded), method + property_)
+        self.assertNotEqual(declarations(guarded.replace("throws ", "")), method + property_)
+
+    def test_other_conditions_and_alternate_branches_are_not_ignored(self):
+        for conditional in (
+            "#if compiler(>=6.3)\npublic func read()\n#endif\n",
+            "#if compiler(>=5.3) && $NonescapableTypes\npublic func a()\n#else\npublic func b()\n#endif\n",
+        ):
+            self.assertEqual(declarations(conditional), conditional)
+
     def test_qualification_changes_preserve_the_same_nested_type(self):
         self.assertEqual(
             declarations("// toolchain\nimport Swift\npublic var a: Injector::Outer.Injector::Inner"),

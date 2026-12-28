@@ -16,6 +16,13 @@ def declarations(interface):
     # generic constraints, conformances and default arguments in the reviewed files.
     lines = [line for line in interface.splitlines() if not line.startswith(("//", "import "))]
     text = "\n".join(lines) + "\n"
+    # Swift 6.2 wraps some declarations in a feature check that later Swift 6
+    # compilers omit. Keep every declaration and leave nested conditions and #else intact.
+    text = re.sub(
+        r"^( *)#if compiler\(>=5\.3\) && \$NonescapableTypes\n"
+        r"((?: *[^ #\n].*\n)+)\1#endif\n",
+        r"\2", text, flags=re.MULTILINE,
+    )
     # Swift 6.4 prints A::Outer.A::Inner instead of A.Outer.Inner.
     return re.sub(r"\.(?:InjectorUI|Injector)::", ".", text).replace("::", ".")
 
