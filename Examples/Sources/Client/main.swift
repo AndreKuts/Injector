@@ -14,7 +14,7 @@ enum Storefront {
     }
 
     final class Header {
-        @Injector
+        @Injected
         private var profile: Profile
 
         var title: String { profile.name() }
@@ -75,13 +75,13 @@ func configure(api: any ProfileAPI) throws -> ContainerBuilder {
 actor ProfileService {
     static let key = DependencyKey<Profile>()
 
-    @Injector
+    @Injected
     private var store: Storefront.Profile
 
-    @Injector(Keys.account)
+    @Injected(Keys.account)
     private var account: Account
 
-    @Injector(ProfileService.key)
+    @Injected(ProfileService.key)
     private var profile: Profile
 
     var accountID: String { account.id }

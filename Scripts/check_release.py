@@ -65,10 +65,10 @@ def report(line):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--candidate", help="Require a clean checkout for a 2.x version such as 2.0.0-rc.1")
+    parser.add_argument("--candidate", help="Require a clean checkout for a 2.x version such as 2.0.0")
     candidate = parser.parse_args(argv).candidate
     if candidate is not None and not CANDIDATE.fullmatch(candidate):
-        raise ValueError("Expected a 2.x release or prerelease version such as 2.0.0-rc.1")
+        raise ValueError("Expected a 2.x release or prerelease version such as 2.0.0")
     if git("rev-parse", "--is-shallow-repository") != "false":
         sys.exit("Fetch full history and tags before checking the API baseline")
     head = git("rev-parse", "HEAD")

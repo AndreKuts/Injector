@@ -4,7 +4,8 @@
 import Injector
 import InjectorUI
 
-private let title = DependencyKey<String>()
+// The wrapper must leave the core module name available when both products are imported.
+private let title = Injector.DependencyKey<String>()
 private let local = DependencyKey<Mutable>()
 
 private struct PublicProfile: Sendable {
@@ -16,13 +17,13 @@ private final class Mutable {
 }
 
 private struct Worker: Sendable {
-    @Injector
+    @Injected
     private var profile: PublicProfile
 
-    @Injector(title)
+    @Injected(title)
     var text: String
 
-    @Injector(title)
+    @Injected(title)
     var checked
 
     func name() -> String { profile.name() + text }
@@ -30,42 +31,42 @@ private struct Worker: Sendable {
 
 #if NONSENDABLE_PROPERTY
     private struct Consumer {
-        @Injector
+        @Injected
         var value: Mutable
     }
 #elseif NONSENDABLE_KEY
     private struct Consumer: Sendable {
-        @Injector(local)
+        @Injected(local)
         var value: Mutable
     }
 #elseif MUTABLE_ACTOR_KEY
     private actor Consumer {
-        @Injector(local)
+        @Injected(local)
         var value: Mutable
 
         func increment() { value.count += 1 }
     }
 #elseif MUTABLE_ACTOR_INFERRED
     private actor Consumer {
-        @Injector(local)
+        @Injected(local)
         var value
 
         func increment() throws { try value().count += 1 }
     }
 #elseif MISMATCHED_KEY
     private struct Consumer {
-        @Injector(title)
+        @Injected(title)
         var value: Int
     }
 #elseif INJECT_ASYNC
-    private func makeWorker(in scope: Resolver) throws -> Worker {
+    private func makeWorker(in scope: Injector.Resolver) throws -> Worker {
         try scope.inject {
             await Task.yield()
             return Worker()
         }
     }
 #else
-    private func checkProperty(in scope: Resolver, state: Mutable) async throws {
+    private func checkProperty(in scope: Injector.Resolver, state: Mutable) async throws {
         #if MUTABLE_REGISTRATION
             InjectorRegistry.inject(state)
         #elseif WRONG_REGISTRY_TYPE

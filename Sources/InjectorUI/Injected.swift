@@ -35,10 +35,11 @@ private enum Binding<Value: Sendable>: Sendable {
 /// A service obtained from the app registry or an explicit graph key.
 ///
 /// Both forms require a Sendable value because an actor can initialize its own stored properties.
-/// Use `@Injector private var info: AppInfo` for a lazily resolved app-wide service.
-/// Use `@Injector(Keys.account) private var account: Account` to read `account.id` after assembly.
+/// Use `@Injected private var info: AppInfo` for a lazily resolved app-wide service.
+/// Use `@Injected(Keys.account) private var account: Account` to read `account.id` after assembly.
+/// In an `@Observable` model, apply `@ObservationIgnored` to the injected property.
 @propertyWrapper
-public struct Injector<Value: Sendable>: Sendable {
+public struct Injected<Value: Sendable>: Sendable {
     private let binding: Binding<Value>
 
     /// The bound service, or a throwing accessor when the keyed property's type is inferred.
@@ -94,15 +95,13 @@ public struct Injector<Value: Sendable>: Sendable {
     }
 }
 
-/// The 1.3 spelling of the property wrapper.
-public typealias Injected<Value: Sendable> = Injector<Value>
-
 extension Resolver {
     /// Constructs a model in the resolver's isolation domain and reports keyed lookup failures.
     ///
     /// Keep the closure synchronous and publish its result only after this call succeeds.
-    /// A closed scope rejects the request before running the closure. Nested calls restore the
-    /// previous context, including when construction throws.
+    /// A closed scope rejects the request before running the closure. If the scope starts
+    /// closing during assembly, the call throws `scopeClosed` instead of returning the model.
+    /// Nested calls restore the previous context, including when construction throws.
     public func inject<Model>(_ make: () throws -> Model) throws -> Model {
         try assemble(make)
     }

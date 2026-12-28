@@ -20,10 +20,10 @@ struct RegistryPropertyTests {
     @Test
     func explicitProtocolRegistrationPreservesAnExistentialAndItsConcretePeer() throws {
         struct Reader {
-            @Injector
+            @Injected
             var api: any API
 
-            @Injector
+            @Injected
             var client: Client
         }
         InjectorRegistry.reset()
@@ -39,7 +39,7 @@ struct RegistryPropertyTests {
     }
 
     private final class Header {
-        @Injector
+        @Injected
         private var profile: Profile
 
         var instance: Profile { profile }
@@ -79,12 +79,12 @@ struct RegistryPropertyTests {
         @Injected
         var shared: Profile
 
-        @Injector(.factory)
+        @Injected(.factory)
         var fresh: Profile
     }
 
     @Test
-    func aliasAndExplicitFactoryCacheEachSuccessfulReadPerProperty() throws {
+    func defaultAndExplicitFactoryCacheEachSuccessfulReadPerProperty() throws {
         InjectorRegistry.reset()
         defer { InjectorRegistry.reset() }
         let injector = DependencyInjector()
@@ -107,7 +107,7 @@ struct RegistryPropertyTests {
     }
 
     private final class Badge {
-        @Injector
+        @Injected
         var profile: Profile?
     }
 
@@ -145,11 +145,11 @@ struct RegistryPropertyTests {
     }
 
     private final class LocalHeader {
-        @Injector
+        @Injected
         var profile: Profile
 
         init(_ injector: DependencyInjector) {
-            _profile = Injector(using: injector)
+            _profile = Injected(using: injector)
         }
     }
 
@@ -181,10 +181,10 @@ struct RegistryPropertyTests {
     private static let local = DependencyKey<Profile>()
 
     private final class Screen {
-        @Injector
+        @Injected
         var global: Profile
 
-        @Injector(RegistryPropertyTests.local)
+        @Injected(RegistryPropertyTests.local)
         var account: Profile
     }
 
@@ -216,10 +216,10 @@ struct RegistryPropertyTests {
     }
 
     private struct Worker: Sendable {
-        @Injector
+        @Injected
         var global: Profile
 
-        @Injector(RegistryPropertyTests.local)
+        @Injected(RegistryPropertyTests.local)
         var account: Profile
 
         func matches(_ app: Profile, _ session: Profile) -> Bool {

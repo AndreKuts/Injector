@@ -127,6 +127,66 @@ struct AsyncDependencyTests {
         #expect(try await child.value == 7)
     }
 
+    enum Prefetch: Sendable, CaseIterable {
+        case inherited, independent, cancelled
+    }
+
+    @Test(arguments: Prefetch.allCases)
+    func backgroundPrefetchCanCallBackIntoItsOrigin(_ mode: Prefetch) async throws {
+        let link = Peer()
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let (holdOrigin, release) = AsyncStream<Void>.makeStream()
+        let (handles, publish) = AsyncStream<Task<Int, Error>>.makeStream()
+        let dependent = AsyncProvider.session(context: link) { target in
+            signal.finish()
+            return try await target.read() + 1
+        }
+        let origin = AsyncProvider.shared {
+            // Only the external owner receives the handle. The factory never awaits it.
+            let work: Task<Int, Error>
+            if mode == .inherited {
+                work = Task { try await dependent.provider() }
+            } else {
+                work = Task.detached(priority: .utility) { try await dependent.provider() }
+            }
+            publish.yield(work)
+            publish.finish()
+            for await _ in holdOrigin {}
+            return 42
+        }
+        await link.set(origin)
+        let first = Task { try await origin() }
+        defer { release.finish() }
+        var iterator = handles.makeAsyncIterator()
+        let prefetch = try #require(await iterator.next())
+        for await _ in started {}
+        // Keep the originating attempt active until the callback has started. The
+        // inherited task adds a conservative edge. Independent work has no such edge.
+        switch mode {
+        case .inherited:
+            do {
+                _ = try await prefetch.value
+                Issue.record("An inherited wait lost its originating attempt.")
+            } catch let error as ResolutionError {
+                #expect(error.kind == .circularDependency)
+                #expect(error.path.count == 3)
+            }
+        case .independent:
+            break
+        case .cancelled:
+            prefetch.cancel()
+            await #expect(throws: CancellationError.self) { try await prefetch.value }
+        }
+        release.finish()
+        #expect(try await first.value == 42)
+        if mode == .independent { #expect(try await prefetch.value == 43) }
+        // A failed attempt can retry and a cancelled prefetch leaves shared work alive.
+        #expect(try await dependent.provider() == 43)
+        await dependent.invalidate()
+        await #expect(throws: CancellationError.self) { try await dependent.provider() }
+        await link.set(nil)
+    }
+
     @Test
     func cancelledWaitIsRemovedBeforeTheDependentCanCallBack() async throws {
         let link = Peer()

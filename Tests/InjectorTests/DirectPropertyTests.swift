@@ -18,7 +18,7 @@ struct DirectPropertyTests {
     }
 
     private struct Service: Sendable {
-        @Injector(Keys.account)
+        @Injected(Keys.account)
         private var account: Account
 
         var id: String { account.id }
@@ -126,13 +126,13 @@ struct DirectPropertyTests {
     @Test
     func explicitAndInferredPropertiesUseTheExactKey() throws {
         struct Pair {
-            @Injector(Keys.account)
+            @Injected(Keys.account)
             var account: Account
 
-            @Injector(Keys.other)
+            @Injected(Keys.other)
             var other: Account
 
-            @Injector(Keys.account)
+            @Injected(Keys.account)
             var inferred
         }
         let a = Account("A")
@@ -234,7 +234,7 @@ struct DirectPropertyTests {
     @Test
     func throwingInitializerCanCheckItsPropertyBeforeUsingIt() throws {
         struct Checked {
-            @Injector(Keys.account)
+            @Injected(Keys.account)
             private var account: Account
 
             init() throws { _ = try $account.get() }

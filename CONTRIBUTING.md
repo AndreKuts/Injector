@@ -54,6 +54,7 @@ xcrun swift test -c release -Xswiftc -warnings-as-errors
 xcrun swift test --sanitize=thread -Xswiftc -warnings-as-errors
 python3 -B Scripts/test_release.py
 python3 Scripts/check_release.py
+bash Scripts/check-sdk.sh
 bash Scripts/check-migration.sh
 xcrun swift run --package-path Examples Client
 xcrun swift run --package-path Examples -c release Benchmarks
@@ -61,7 +62,11 @@ xcrun swift run --package-path Examples -c release Benchmarks
 
 The [package check](Scripts/check-package.py) compares manifests, checks local links, compiles the Swift examples to object files and checks both accepted and rejected client isolation cases. If the Debug module was built with a custom scratch directory, add `--scratch-path PATH` to the Python command. Run the suite with Thread Sanitizer. The macOS precondition tests run in unsanitized Debug and Release. The exit-test helper loads the sanitizer too late to run those subprocesses. The release scripts expect a full Git clone with the 1.3.0 tag. The migration check creates disposable local Git repositories and never publishes a tag.
 
-The [workflow](.github/workflows/ci.yml) runs Swift 6.2 tests on Linux, macOS and an available iPhone simulator. The macOS job requires at least 95% line coverage of the library. Swift 5.9, 6.0 and 6.1 each build a Release client against a temporary, locally tagged copy of the candidate revision. The [versioned client check](Scripts/check-client.sh) adapts the example manifest and adds an executor check. SwiftPM selects the library manifest. Run the [candidate checks](RELEASE.md#verify-the-candidate-locally) from a clean commit. When updating pinned images or checkout actions, verify the published digest or commit and run the full matrix.
+The [workflow](.github/workflows/ci.yml) runs Swift 6.2 tests on Linux, macOS and an iOS 26 or newer simulator to exercise `Task.immediate`. The macOS job requires at least 95% line coverage of the library. Swift 5.9, 6.0 and 6.1 each build a Release client against a temporary, locally tagged copy of the candidate revision. The [versioned client check](Scripts/check-client.sh) adapts the example manifest and adds an executor check. SwiftPM selects the library manifest. Run the [candidate checks](RELEASE.md#verify-the-candidate-locally) from a clean commit. When updating pinned images or checkout actions, verify the published digest or commit and run the full matrix.
+
+The [SDK check](Scripts/check-sdk.sh) imports public Swift interfaces into two independent SDKs and their client. To use a second toolchain, supply `SWIFTC` and its matching `SDKROOT`. Public signature changes fail the comparison with `API/`. For an intentional change, run `bash Scripts/check-sdk.sh --update-api`, inspect both snapshot diffs and update migration notes. Commit the reviewed snapshots with the source change.
+
+The Release benchmarks also exercise 1, 4, 16 and 32 tasks using separate warmed providers with a fixed total operation count. Compare elapsed time per batch divided by that count. These measurements describe aggregate throughput. Use application traces to assess individual request latency.
 
 ## Manual review
 

@@ -7,7 +7,7 @@ import Testing
 
 @Suite
 @MainActor
-struct InjectorPropertyTests {
+struct InjectedPropertyTests {
     private final class Service: Sendable {}
     private enum Failure: Error { case stopped }
 
@@ -18,13 +18,13 @@ struct InjectorPropertyTests {
 
     @MainActor
     private final class Screen {
-        @Injector(Keys.service)
+        @Injected(Keys.service)
         var service
     }
 
     @MainActor
     private struct Header {
-        @Injector(Keys.account)
+        @Injected(Keys.account)
         var account
     }
 

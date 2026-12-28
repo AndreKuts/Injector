@@ -4,6 +4,9 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+env:
+  INJECTOR_VERSION: "2.0.0"
+
 jobs:
   compatibility:
     name: Swift ${{ matrix.swift }} release client
@@ -31,7 +34,7 @@ jobs:
           export GIT_CONFIG_GLOBAL="$RUNNER_TEMP/injector-client.gitconfig"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global --add safe.directory "$GITHUB_WORKSPACE/.git"
-          bash Scripts/check-client.sh 2.0.0-rc.1 --compatibility
+          bash Scripts/check-client.sh "$INJECTOR_VERSION" --compatibility
 
   linux:
     name: Swift 6.2 on Linux
@@ -93,6 +96,8 @@ jobs:
       - run: xcrun swift test -Xswiftc -warnings-as-errors --enable-code-coverage 2>&1 | tee "$REPORT/debug.log"
       - name: Check manifests and documentation examples
         run: python3 Scripts/check-package.py
+      - name: Verify public API, SDK interfaces and shared framework state
+        run: bash Scripts/check-sdk.sh 2>&1 | tee "$REPORT/sdk.log"
       - name: Report library line coverage
         run: |
           python3 - "$(xcrun swift test --show-codecov-path)" <<'PY' | tee -a "$REPORT/coverage.txt" "$GITHUB_STEP_SUMMARY"
@@ -119,7 +124,8 @@ jobs:
       - run: xcrun swift test --sanitize=thread -Xswiftc -warnings-as-errors 2>&1 | tee "$REPORT/tsan.log"
       - name: Run the tests on iOS
         run: |
-          device="$(python3 Scripts/ios_simulator.py)"
+          # Task.immediate requires iOS 26. Older runtimes cannot exercise reentrant closure.
+          device="$(python3 Scripts/ios_simulator.py --minimum-major 26)"
           xcodebuild -quiet -toolchain XcodeDefault -scheme Injector-Package \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             -resultBundlePath "$RUNNER_TEMP/Injector.xcresult" CODE_SIGNING_ALLOWED=NO test \
@@ -129,7 +135,7 @@ jobs:
           python3 Scripts/ios_simulator.py --summary "$REPORT/ios-tests.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - run: xcrun swift run --package-path Examples Client
       - name: Check both products as a versioned external dependency
-        run: bash Scripts/check-client.sh 2.0.0-rc.1
+        run: bash Scripts/check-client.sh "$INJECTOR_VERSION" 2>&1 | tee "$REPORT/client.log"
       - name: Check transitive SwiftPM constraints, upgrade and rollback
         run: bash Scripts/check-migration.sh 2>&1 | tee "$REPORT/migration.log"
       - name: Run Release benchmarks and retain the measurements
@@ -160,11 +166,21 @@ jobs:
             build_apple_destination "$destination" xcodebuild -quiet -toolchain XcodeDefault \
               -scheme InjectorUI -configuration Release -destination "$destination" CODE_SIGNING_ALLOWED=NO build
           done
+      - name: Record the release inputs
+        if: always()
+        run: |
+          cp CHANGELOG.md LICENSE Package*.swift "$REPORT/"
+          {
+            echo "SwiftPM version $INJECTOR_VERSION"
+            echo "Event $GITHUB_REF"
+            echo "Run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            git log -1 --format="Commit %H%nTree %T"
+          } > "$REPORT/revision.txt"
       - name: Retain verification logs for this revision
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: injector-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/injector-report/
-          retention-days: 14
-          if-no-files-found: warn
+          retention-days: 90
+          if-no-files-found: error

@@ -4,6 +4,12 @@
 /// An asynchronous operation that produces a `Sendable` value.
 ///
 /// Pass the provider directly or register it in a graph. Resolve its inputs before creating it.
+///
+/// A `Task { ... }` started by a shared or session factory inherits its active attempt.
+/// The cycle detector counts the task's provider waits even if the factory never awaits
+/// the task. For independent prefetch, let a separate owner start a `Task.detached`, keep
+/// its handle and cancel it at logout. Never wait for that detached work inside the
+/// originating factory. Such a dependency is invisible to the cycle detector.
 public struct AsyncProvider<Value: Sendable>: Sendable {
     /// Owns one session's shared resource. Give consumers its provider and keep this handle for logout.
     public struct Session: Sendable {

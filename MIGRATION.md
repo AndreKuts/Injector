@@ -2,11 +2,21 @@
 
 The core product and module remain `Injector`. The optional `InjectorUI` product supplies synchronous 1.3-style registration alongside keyed property injection. The [current client](Examples/Sources/Client/main.swift) combines them in a background service.
 
+## Upgrade from 2.0.0-rc.1
+
+Replace `@Injector` with `@Injected` and `@Injector(key)` with `@Injected(key)`. If you construct the wrapper directly, change `Injector<Service>` to `Injected<Service>` and `Injector(using:)` to `Injected(using:)`. Existing `@Injected` declarations already use the new spelling.
+
+Keep `import Injector`, `import InjectorUI`, registrations and `scope.inject` calls unchanged. Removing the wrapper type named `Injector` lets clients refer to `Injector.DependencyKey` and `Injector.Resolver` with both modules imported.
+
+Rebuild any SDK that exposes the RC.1 wrapper, even if its sources already use the alias. Check for [duplicate module copies](RELEASE.md#multiple-frameworks). The [core API](API/Injector.api) is unchanged from RC.1. The [optional API](API/InjectorUI.api) replaces the wrapper declaration and removes the alias. The nominal type has changed, so reusing existing binaries is unsupported.
+
+Treat `scopeClosed` during construction as a cancelled login or logout. Discard partially built models and await the original scope's cleanup. In RC.1, a factory closing its own scope could still publish a working session provider. Keep logout outside synchronous factories when supporting that candidate. Ensure one owning registration per resource and move independent prefetch to a [session-owned detached task](README.md#asynchronous-operations).
+
 ## Keep synchronous property injection
 
-Link and import `InjectorUI`. Keep `@Injected` or use the equivalent `@Injector`. For a prebuilt app-wide service, call `InjectorRegistry.inject(Profile())` at startup. The type can be a plain struct or class. If moving from the earlier 2.0 preview, remove the service's global conformance and static instance.
+Link and import `InjectorUI`. Keep `@Injected` on existing properties. For a prebuilt app-wide service, call `InjectorRegistry.inject(Profile())` at startup. The type can be a plain struct or class. If moving from the earlier 2.0 preview, remove the service's global conformance and static instance.
 
-For existing registrations, use a concrete `DependencyInjector()`, keep `inject(for:)` and call `InjectorRegistry.register(dependencies)`. The class is final. Replace subclasses with setup functions. The former `any Injector` protocol and asynchronous registry are absent. `Injector` in the optional module now names the wrapper.
+For existing registrations, use a concrete `DependencyInjector()`, keep `inject(for:)` and call `InjectorRegistry.register(dependencies)`. The class is final. Replace subclasses with setup functions. The former `any Injector` protocol and asynchronous registry are absent.
 
 Registry values must be `Sendable` and factories must be `@Sendable`. Register a protocol explicitly with `InjectorRegistry.inject(api, as: (any API).self)` so Swift cannot select the concrete implementation's registration. An immutable final class can declare checked `Sendable` conformance. For mutable services, isolate state behind an actor or resolve the service explicitly in its isolation domain. See [the combined service example](README.md#combining-both-forms-in-a-background-service).
 
@@ -49,7 +59,7 @@ precondition(result == "Live")
 
 Required services now fail with a thrown error at assembly time. The old wrapper cached its first successful lookup, including a factory result. Resolve a factory once while constructing the owner to preserve a value per owner. For a service that can appear later, supply an explicit operation or build a new graph. Use `resolveIfPresent` only when a missing registration is expected.
 
-## Use @Injector with a scope
+## Use @Injected with a scope
 
 Link `InjectorUI` as well as `Injector` in the UI target. The key and resolver from the preceding example can also supply a view model without an explicit initializer.
 
@@ -58,7 +68,7 @@ import InjectorUI
 
 @MainActor
 final class ScreenModel {
-    @Injector(Keys.api) private var api: any API
+    @Injected(Keys.api) private var api: any API
 
     func fetch() async throws -> String {
         try await api.fetch()
@@ -72,14 +82,14 @@ precondition(response == "Live")
 
 Use the signed-in scope in place of `root` for account-specific dependencies. Construct the model inside `inject` or a registered graph factory, even for a preview. Assembly validates each binding before returning the model. Directly reading a failed or unbound property traps. For a throwing initializer that needs the service, use `try $api.get()` to check the binding before accessing it. See the [property injection guide](README.md#property-injection).
 
-The explicit property type selects `Injector<Service>` for direct access. Existing declarations without the type use `Injector<InjectedValue<Service>>` and retain `try api()`. Both forms require a `Sendable` service. If an earlier preview injected a non-Sendable value, pass `try scope.resolve(key)` to the owner's initializer within its isolation domain. Construct the owner before starting a task, including tasks that start immediately.
+The explicit property type selects `Injected<Service>` for direct access. Existing declarations without the type use `Injected<InjectedValue<Service>>` and retain `try api()`. Both forms require a `Sendable` service. If an earlier preview injected a non-Sendable value, pass `try scope.resolve(key)` to the owner's initializer within its isolation domain. Construct the owner before starting a task, including tasks that start immediately.
 
 ## Migrating to the typed graph
 
 | Previous symbol or operation                        | Current approach                                                      |
 | --------------------------------------------------- | --------------------------------------------------------------------- |
 | `Injector`, `DependencyInjector` and subclasses     | Configure a `ContainerBuilder` using functions in the assembly module |
-| `InjectorRegistry`, `@Injected`, `Injected(using:)` | Use an initializer or `@Injector(key)` inside `scope.inject` |
+| `InjectorRegistry`, `@Injected`, `Injected(using:)` | Use an initializer or `@Injected(key)` inside `scope.inject` |
 | `inject(for: .singleton)`                           | Register an eager `instance:` or a lazy `lifetime: .singleton`        |
 | `inject(for: .factory)`                             | `try builder.register(key) { resolver in ... }`                       |
 | `InjectingType.both`                                | Two independent constants for the shared and fresh services           |
@@ -107,7 +117,7 @@ The explicit property type selects `Injector<Service>` for direct access. Existi
 1. Inventory imports, Xcode targets, package manifests, version ranges, mirrors and local overrides, including indirect dependencies. Save a buildable 1.x revision with the application's resolved file.
 2. Identify the properties that remain app-wide and migrate them to `InjectorUI`. Move session-specific registrations to typed keys. Test all entry points with synthetic data.
 3. Update the dependency constraints of the lowest-level packages first. A module requiring `from: "1.3.0"` excludes 2.x even when its Swift code compiles on both versions. A local path can mask this conflict. Allow multiple major versions only when both paths are tested.
-4. Test a tagged candidate in a clean checkout without local overrides. Verify the selected version and commit in the application’s `Package.resolved`. A path-only dependency does not produce a version pin. Test preview overrides, both account orders, cancellation, logout, delayed writes and repeated sign-in.
+4. Test the tagged release in a clean checkout without local overrides. Verify the selected version and commit in the application’s `Package.resolved`. A path-only dependency does not produce a version pin. Test preview overrides, both account orders, cancellation, logout, delayed writes and repeated sign-in.
 5. For rollback restore the old assembly, every affected package constraint and the prior resolved file together. Rebuild and repeat the session tests. The [migration check](Scripts/check-migration.sh) exercises conflicting requirements, an upgrade and a rollback in a disposable local Git fixture.
 
 See [release checks](RELEASE.md) before approving a deployment.

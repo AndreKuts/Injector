@@ -51,7 +51,7 @@ struct ConcurrentRegistryTests {
             guard release.wait(timeout: .now() + 10) == .success else { throw Failure.timeout }
             return Service()
         }
-        let property = Injector<Service>(using: dependencies)
+        let property = Injected<Service>(using: dependencies)
         let reads = Reads()
         let count = 8
         for _ in 0..<count {
@@ -112,8 +112,8 @@ struct ConcurrentRegistryTests {
     func crossThreadWaitCycleFailsForBothReadersAndCanRetry() throws {
         let left = DependencyInjector()
         let right = DependencyInjector()
-        let a = Injector<Service>(using: left)
-        let b = Injector<Int>(using: right)
+        let a = Injected<Service>(using: left)
+        let b = Injected<Int>(using: right)
         let ready = DispatchGroup()
         ready.enter()
         ready.enter()
@@ -161,7 +161,7 @@ struct ConcurrentRegistryTests {
     @Test
     func recursiveReadOfTheSamePropertyFailsWithoutBlocking() throws {
         let dependencies = DependencyInjector()
-        let property = Injector<Service>(using: dependencies)
+        let property = Injected<Service>(using: dependencies)
         try dependencies.inject(for: .factory) { _ in try property.projectedValue.get() }
         let reads = Reads()
         reads.start {

@@ -2,13 +2,15 @@
 
 Injector is a Swift dependency graph for assembling features, sharing resources and separating signed-in sessions. The application declares typed keys, registers services and passes dependencies to feature initializers. Feature modules can stay independent of Injector.
 
-**Injector 2.0.0-rc.1** is a release candidate. See [migration from 1.x](MIGRATION.md) for the typed graph and the optional 1.3-style registry in `InjectorUI`. There are no external package dependencies, build plugins, generated sources or binary targets.
+**Injector 2.0.0** introduces typed keys, scoped resources and the optional `@Injected` property wrapper. See [migration from 1.x or RC.1](MIGRATION.md) for the typed graph and the optional 1.3-style registry in `InjectorUI`. There are no external package dependencies, build plugins, generated sources or binary targets.
 
 ## Installation
 
-Open `Package.swift` in Xcode or use `.package(path: "../Injector")` in SwiftPM. Link `.product(name: "Injector", package: "Injector")` to targets that assemble services. Add `.product(name: "InjectorUI", package: "Injector")` to targets using [`@Injector`](#property-injection).
+Open `Package.swift` in Xcode or use `.package(path: "../Injector")` in SwiftPM. Link `.product(name: "Injector", package: "Injector")` to targets that assemble services. Add `.product(name: "InjectorUI", package: "Injector")` to targets using [`@Injected`](#property-injection).
 
-After the candidate tag is published, pin it with `.package(url: "https://github.com/AndreKuts/Injector.git", exact: "2.0.0-rc.1")`. Use `from: "2.0.0"` once the stable tag is available. Test the versioned dependency with your other packages before deployment.
+Add `.package(url: "https://github.com/AndreKuts/Injector.git", from: "2.0.0")` to accept compatible 2.x releases. Use `exact: "2.0.0"` to pin the [first stable 2.x release](https://github.com/AndreKuts/Injector/releases/tag/2.0.0). Test the versioned dependency with your other packages before deployment.
+
+**Link one copy of each module per process** when sharing registry or assembly state. Embedding separate static copies in two dynamic frameworks gives each its own registry and property context. A missing binding may go unnoticed by the other framework's assembly. See [SDK integration and diagnostics](RELEASE.md#multiple-frameworks).
 
 | Consumer compiler | Manifest                                           | Library language |
 | ----------------- | -------------------------------------------------- | ---------------- |
@@ -71,7 +73,7 @@ struct Profile: Sendable {
 }
 
 final class StoreHeader {
-    @Injector private var profile: Profile
+    @Injected private var profile: Profile
 
     var title: String { profile.name() }
 
@@ -88,7 +90,7 @@ precondition(checkedTitle == header.title)
 InjectorRegistry.reset()
 ```
 
-**Direct access to a missing required dependency or a failed factory traps.** Use `try $profile.get()` to handle an error. For a genuinely optional dependency, `@Injector var profile: Profile?` returns nil on failure and retries on the next read. A factory that explicitly returns nil has succeeded.
+**Direct access to a missing required dependency or a failed factory traps.** Use `try $profile.get()` to handle an error. For a genuinely optional dependency, `@Injected var profile: Profile?` returns nil on failure and retries on the next read. A factory that explicitly returns nil has succeeded.
 
 When the property declares a protocol, specify its type during registration. Swift can infer a concrete type even from a variable declared as an existential.
 
@@ -96,13 +98,13 @@ When the property declares a protocol, specify its type during registration. Swi
 let publicCatalog: any Catalog = LocalCatalog()
 InjectorRegistry.inject(publicCatalog, as: (any Catalog).self)
 struct CatalogHeader {
-    @Injector var catalog: any Catalog
+    @Injected var catalog: any Catalog
 }
 precondition(CatalogHeader().catalog.title() == "Reading list")
 InjectorRegistry.reset()
 ```
 
-Keyless `@Injector` and its `@Injected` alias require `Sendable` values. They cache the first successful result per property. Concurrent reads of one property share a single attempt, including its error. A later read can retry a failure. Copies of a value containing the wrapper share that property's cache. The registry is synchronized and process-wide. Replacement or `reset()` affects future lookups. Previously read properties keep their cached values. Register services before the first read and keep account data in a separate scope.
+Keyless `@Injected` requires a `Sendable` value. It caches the first successful result per property. Concurrent reads of one property share a single attempt, including its error. A later read can retry a failure. Copies of a value containing the wrapper share that property's cache. Each loaded copy of `InjectorUI` has one synchronized registry. Replacement or `reset()` affects future lookups. Previously read properties keep their cached values. Register services before the first read and keep account data in a separate scope.
 
 ### The 1.3 registration style
 
@@ -126,7 +128,7 @@ precondition(Reader().title == "Reading list")
 InjectorRegistry.reset()
 ```
 
-An eager `.singleton` must be non-nil. A `.factory` runs on each direct extraction or the first successful read of each property. Registering `.both` supplies both forms. The default lookup prefers the singleton. Select a factory explicitly with `@Injector(.factory)`. Use `extractThrows()` for fallible dependencies inside a factory. For independent tests, `Injector(using: dependencies)` binds to a local injector weakly. Keep that injector alive until the first successful read.
+An eager `.singleton` must be non-nil. A `.factory` runs on each direct extraction or the first successful read of each property. Registering `.both` supplies both forms. The default lookup prefers the singleton. Select a factory explicitly with `@Injected(.factory)`. Use `extractThrows()` for fallible dependencies inside a factory. For independent tests, `Injected(using: dependencies)` binds to a local injector weakly. Keep that injector alive until the first successful read.
 
 Factories are `@Sendable` and run outside registry locks. Different properties or direct extractions can invoke a factory concurrently. An in-flight lookup can finish with the registration it observed before a replacement. Keep factories short. Synchronous readers wait for a pending construction. Injector detects cycles between its own waiting properties. External locks, dispatch calls and arbitrary waits are outside that check. Use an `AsyncProvider` for slow or asynchronous work.
 
@@ -139,7 +141,7 @@ Use a key for per-account data, multiple implementations of the same type or a s
 ```swift
 @MainActor
 final class LibraryViewModel {
-    @Injector(Keys.catalog) private var catalog: any Catalog
+    @Injected(Keys.catalog) private var catalog: any Catalog
 
     func title() -> String {
         catalog.title()
@@ -157,6 +159,14 @@ The explicit property type selects direct access. Each keyed property resolves o
 
 Keep `inject` limited to synchronous construction in the resolver's isolation domain. A closed scope rejects the call before the closure runs. The innermost call selects the scope for properties initialized during the closure. Nested calls restore the previous scope even on error. The scope does not propagate to other threads, other tasks (including `Task.immediate` and `Task.immediateDetached`) or app registry factories. Create the model before passing it to a deferred UI builder. For logout-sensitive work, inject a service backed by a scoped session provider.
 
+### SwiftUI and Observation
+
+Let the session owner construct and retain the model with `let model = try scope.inject { try AccountModel() }`. Pass the ready model to the screen. A `@StateObject` initializer can evaluate its autoclosure later, after the synchronous context has expired. For an existing `ObservableObject`, pass the assembled instance to a screen using `@ObservedObject`.
+
+For an `@Observable` model, use `@ObservationIgnored` on each injected property to avoid duplicate synthesized storage. Observe changing service state separately. Initialize the other stored properties before reading `try $account.get()` in a throwing initializer.
+
+The [SwiftUI example and tests](Tests/InjectorTests/SwiftUIIntegrationTests.swift) assemble the model, pass it to a screen, clear it at logout and compare `ScopeID` before applying delayed responses. Signing back in to the same account creates a new model.
+
 ### Combining both forms in a background service
 
 The public storefront is shared. Each signed-in account supplies its own identifier. Construct each service in its scope, then pass the service to a task. Each property carries the resolved value. The resolver stays with the session owner.
@@ -171,8 +181,8 @@ nonisolated enum AccountKeys {
 }
 
 actor ReceiptService {
-    @Injector private var store: Profile
-    @Injector(AccountKeys.account) private var account: Account
+    @Injected private var store: Profile
+    @Injected(AccountKeys.account) private var account: Account
 
     func heading() -> String {
         store.name() + " · " + account.id
@@ -247,9 +257,24 @@ await b.close()
 await root.close()
 ```
 
-The session owner must explicitly call `await scope.close()` on logout. Once closure begins, new lookups and scope creation through this resolver throw `scopeClosed`. It drops its input and cache, then waits for already constructed scoped resources to invalidate concurrently. Repeated calls join the same work. Other scopes stay independent, including ones created by a resolver that subsequently closes.
+The session owner must explicitly call `await scope.close()` on logout. Closing rejects new lookups and scope creation immediately. If a callback starts logout during a synchronous factory or assembly, the interrupted `resolve`, `resolveIfPresent` or `inject` throws `scopeClosed`. The closed cache cannot accept a late result. Every call to `close()` waits for the same cleanup, including scoped resources returned by factories still on the stack. Other scopes and graph singletons remain independent.
 
 Return a fresh `AsyncProvider<Value>.Session` directly from each scoped resource factory. Give clients only its `provider`. A custom resource can conform to `ScopeResource`. Its `invalidate()` should be idempotent and independent of other cleanup. Closure does not traverse fields of arbitrary objects or invalidate inputs, transients, singleton services or caller-owned instances. If a provider is wrapped in another value, register the owner separately or forward invalidation from the wrapper.
+
+Give every resource a single owner. To expose the same service through a protocol, use a forwarding factory for the additional key. A scope invalidates the same class or actor instance once even if multiple scoped keys refer to it. Value resources are invalidated per scoped registration, so copies that share storage can receive concurrent calls. Never wait for the parent scope inside `invalidate()`.
+
+```swift
+protocol DocumentStore: Sendable {}
+actor LocalStore: DocumentStore, ScopeResource {
+    private var closed = false
+    func invalidate() async { closed = true }
+}
+let stores = ContainerBuilder()
+let localStore = DependencyKey<LocalStore>()
+let storeAPI = DependencyKey<any DocumentStore>()
+try stores.register(localStore, lifetime: .scoped) { _ in LocalStore() }
+try stores.register(storeAPI, lifetime: .factory) { try $0.resolve(localStore) }
+```
 
 A response can already be queued when logout begins. Clear the active session before the first suspension. After each await, compare the captured `ScopeID` with the active scope's `id` using `===` and check `isClosed` immediately before publishing. Perform the check and update in the same isolation domain without suspending. This also protects a new login by the same account. The [runnable client](Examples/Sources/Client/main.swift) exercises two accounts, delayed delivery, repeated login and a preview. Its [feature module](Examples/Sources/ProfileFeature/Profile.swift) has no package imports.
 
@@ -261,7 +286,28 @@ A response can already be queued when logout begins. Clear the active session be
 
 Shared and session attempts run without the initiating caller's task-local context. Pass immutable inputs explicitly. The default priority is the first caller's. Set a priority for work that may be started by a background prefetch and later used by the UI. Later callers do not promote it.
 
-The library tracks active provider waits, including independently started attempts and child tasks inheriting the current attempt. Cyclic waits throw `circularDependency`. Cancelling a wait removes its dependency. Detached work and arbitrary external synchronization are outside this tracking. Keep the operation graph acyclic and provide deadlines for external work. A plain provider does not own a shared attempt.
+The library tracks active provider waits, including independently started attempts. A `Task { ... }` created in a shared or session factory inherits its attempt. Its waits count as dependencies even if the factory never awaits the task. This conservative rule detects cycles through awaited children. It can also report `circularDependency` when A starts a background request for B and B needs A. Cancelling a wait removes its dependency.
+
+For **independent prefetch** let the session owner keep a detached task handle. Pass the provider explicitly. Never await this work from the originating factory or use it to complete that factory. Detached work and external synchronization are outside cycle tracking. Give each login a fresh owner, call `await prefetch.stop()` on logout and close its scope to invalidate the underlying shared operation.
+
+```swift
+actor Prefetch<Value: Sendable> {
+    private var pending: Task<Value, Error>?
+    private var stopped = false
+
+    func start(_ provider: AsyncProvider<Value>) {
+        guard !stopped else { return }
+        pending?.cancel()
+        pending = Task.detached(priority: .utility) { try await provider() }
+    }
+
+    func stop() {
+        stopped = true
+        pending?.cancel()
+        pending = nil
+    }
+}
+```
 
 Invalidation rejects pending and future calls, clears cached state and requests cancellation. A non-cooperative operation may keep running. Its late result is discarded. Cancellation and release of cached values take place outside the coordination actor. A blocking SDK cancellation handler can delay its first invalidation call. Keep handlers short.
 

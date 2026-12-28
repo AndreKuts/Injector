@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 
-def select_device(devices, sdk):
+def select_device(devices, sdk, minimum_major=0):
     newest = tuple(map(int, sdk.split(".")))
     phones = []
     for runtime, entries in devices.items():
@@ -16,13 +16,13 @@ def select_device(devices, sdk):
         if not match:
             continue
         version = tuple(map(int, match.group(1).split("-")))
-        if version > newest:
+        if version > newest or version[0] < minimum_major:
             continue
         for device in entries:
             if device["isAvailable"] and device["name"].startswith("iPhone"):
                 phones.append((version, device["udid"]))
     if not phones:
-        raise ValueError(f"No available iPhone simulator compatible with the iOS {sdk} SDK")
+        raise ValueError(f"No available iPhone simulator for iOS {minimum_major} through SDK {sdk}")
     return max(phones)[1]
 
 
@@ -46,13 +46,15 @@ def verify_summary(summary):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--summary", type=Path, help="Verify the JSON summary of a completed run")
-    path = parser.parse_args().summary
+    parser.add_argument("--minimum-major", type=int, default=0, help="Oldest allowed simulator runtime")
+    args = parser.parse_args()
+    path = args.summary
     if path:
         print(verify_summary(json.loads(path.read_text(encoding="utf-8"))))
         return
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True)
     listing = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"])
-    print(select_device(json.loads(listing)["devices"], sdk.strip()))
+    print(select_device(json.loads(listing)["devices"], sdk.strip(), args.minimum_major))
 
 
 if __name__ == "__main__":

@@ -2,6 +2,26 @@
 
 This page describes changes for package consumers.
 
+## 2.0.0
+
+The first stable 2.x release introduces typed dependency keys, independent account scopes and cancellable session providers. The optional `InjectorUI` product supports both app-wide and scoped `@Injected` properties, including in background services. Read the [migration guide](MIGRATION.md) before updating from 1.x or RC.1.
+
+### Breaking changes
+
+- From 1.x, move registry imports to `InjectorUI` and migrate the old injector protocol and asynchronous registry to the typed graph. Property wrappers require `Sendable` values. Register session inputs explicitly and close each scope at logout.
+- `@Injected` is now the only property wrapper name for both registry and keyed lookups. Removing the RC.1 type `InjectorUI.Injector` keeps the core module name available in client code and generated Swift interfaces. See [migration from RC.1](MIGRATION.md#upgrade-from-200-rc1).
+
+### Fixed
+
+- A scope that starts closing during synchronous construction rejects the pending lookup or injection with `scopeClosed`. All callers of `close()` wait for late scoped resources to finish invalidating. Other sessions keep their graph singletons.
+- A scope now invalidates each class or actor instance once, including instances returned through protocol aliases. Use a single owning key for value resources.
+
+### Integration
+
+- Added [SwiftUI and Observation examples](README.md#swiftui-and-observation) and a [cancellable independent prefetch pattern](README.md#asynchronous-operations). Ordinary child tasks still participate in cycle detection.
+- Added checks for two independently compiled SDKs, shared registry state, public Swift interfaces, session changes and repeated logout. [Review the supported linkage](RELEASE.md#multiple-frameworks) before embedding Injector.
+- Recorded the public declarations for [Injector](API/Injector.api) and [InjectorUI](API/InjectorUI.api). CI checks both snapshots and retains revision, interface and test evidence for 90 days.
+
 ## 2.0.0-rc.1
 
 The first 2.0 release candidate combines typed account scopes with opt-in property injection. See the [client](Examples/Sources/Client/main.swift) for two simultaneous sessions and [migration](MIGRATION.md) before upgrading from 1.x.

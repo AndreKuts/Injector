@@ -82,7 +82,7 @@ struct DependencyInjectorTests {
             if calls.increment() == 1 { throw Failure.stopped }
             return "OK"
         }
-        let property = Injector<String>(using: dependencies)
+        let property = Injected<String>(using: dependencies)
         #expect(throws: Failure.stopped) { try property.projectedValue.get() }
         #expect(property.wrappedValue == "OK")
         #expect(try property.projectedValue.get() == "OK")

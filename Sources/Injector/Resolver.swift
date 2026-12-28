@@ -84,7 +84,8 @@ public final class Resolver {
     #if compiler(>=6.0)
         /// Rejects new requests, releases this scope's input and cache, and invalidates its resources.
         ///
-        /// Independent scopes stay open. Concurrent calls from the owner await the same work.
+        /// Independent scopes stay open. Concurrent calls from the owner await the same work,
+        /// including scoped resources returned by factories still on the synchronous call stack.
         /// A borrowed singleton view owns no scope and cannot close the graph.
         public func close(isolation: isolated (any Actor)? = #isolation) async {
             await beginClosing()?.value
@@ -135,8 +136,26 @@ public final class Resolver {
     // and keep a borrowed graph alive throughout the synchronous construction.
     package func assemble<Model>(_ make: () throws -> Model) throws -> Model {
         try withExtendedLifetime(liveGraph(for: nil)) {
-            try FactoryStack.current.assemble(self, make)
+            try whileOpen { try FactoryStack.current.assemble(self, make) }
         }
+    }
+
+    // Even a synchronous factory can start an immediate task that closes this scope.
+    // Wait for its frame to unwind before completing teardown and never publish its result.
+    private func whileOpen<Output>(
+        _ key: ServiceKey? = nil,
+        entry: ResolutionEntry? = nil,
+        _ make: () throws -> Output
+    ) throws -> Output {
+        cache.enterAssembly()
+        defer { cache.leaveAssembly() }
+        do {
+            let result = try make()
+            if cache.closing == nil { return result }
+        } catch {
+            if cache.closing == nil { throw error }
+        }
+        throw ResolutionError(.scopeClosed, key: key, scope: id, registration: entry?.registration)
     }
 
     private func liveGraph(for key: ServiceKey?) throws -> Graph {
@@ -153,15 +172,21 @@ public final class Resolver {
             }
             if let cached = cache[key] as? Stored<Value> { return cached.value }
         }
-        switch entry.registration.source {
-        case .instance(let instance):
+        if case .instance(let instance) = entry.registration.source {
             guard let stored = instance as? Stored<Value> else {
                 throw ResolutionError(.invalidValue, key: key, registration: entry.registration)
             }
             return stored.value
-        case .scopeInput:
-            throw ResolutionError(.missingScopeInput, key: key, scope: id, registration: entry.registration)
-        case .factory(let make):
+        }
+        return try whileOpen(key, entry: entry) {
+            guard case .factory(let make) = entry.registration.source else {
+                throw ResolutionError(
+                    .missingScopeInput,
+                    key: key,
+                    scope: id,
+                    registration: entry.registration
+                )
+            }
             // A released capture may reenter. Leave the active path before its last release.
             defer { withExtendedLifetime(make) {} }
             return try create(key, entry: entry, graph: graph, make: make)
@@ -208,7 +233,16 @@ public final class Resolver {
         let output: (any StoredDependency)?
         do {
             let factoryResolver = restricted ? graph.singletonResolver : self
-            output = try stack.assemble(factoryResolver) { try make(factoryResolver) }
+            output = try stack.assemble(factoryResolver) {
+                let value = try make(factoryResolver)
+                // Hand off before binding validation can discard the output. A singleton
+                // still belongs to the graph and may be needed by independent live scopes.
+                if lifetime == .scoped, cache.closing != nil {
+                    cache.invalidateOnClose(value)
+                    throw ResolutionError(.scopeClosed)
+                }
+                return value
+            }
         } catch let error as ResolutionError {
             throw error.requested(by: key, in: scope, at: entry.registration)
         } catch {
@@ -225,7 +259,7 @@ public final class Resolver {
         }
         switch lifetime {
         case .singleton: entry.registration.source = .instance(stored)
-        case .scoped: cache[key] = stored
+        case .scoped: cache.store(stored, for: key)
         case .factory: break
         }
         return stored.value

@@ -1,8 +1,11 @@
 """Run with python3 Scripts/test_release.py. These checks require no project tags."""
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+from check_api import MODULES, compare, declarations
 from check_release import baseline_tag, main, previous_stable, verify_checkout
 from ios_simulator import select_device, verify_summary
 
@@ -79,6 +82,38 @@ class ReleaseTests(unittest.TestCase):
         git.assert_called_once_with("tag", "--list")
 
 
+class InterfaceTests(unittest.TestCase):
+    def test_qualification_changes_preserve_the_same_nested_type(self):
+        self.assertEqual(
+            declarations("// toolchain\nimport Swift\npublic var a: Injector::Outer.Injector::Inner"),
+            "public var a: Injector.Outer.Inner\n",
+        )
+
+    def test_signature_changes_in_either_module_require_review(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            baseline = directory / "API"
+            for name in MODULES:
+                (directory / f"{name}.swiftinterface").write_text("public func read() throws -> Swift.Int")
+            compare(directory, baseline, update=True)
+            self.assertEqual(compare(directory, baseline), "")
+            for name in MODULES:
+                with self.subTest(module=name):
+                    path = directory / f"{name}.swiftinterface"
+                    path.write_text("public func read() -> Swift.Int")
+                    self.assertIn(f"API/{name}.api", compare(directory, baseline))
+                    self.assertIn("throws", (baseline / f"{name}.api").read_text())
+                    path.write_text("public func read() throws -> Swift.Int")
+
+    def test_empty_interface_cannot_replace_the_baseline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / "Injector.swiftinterface").write_text("// No declarations\n")
+            with self.assertRaises(ValueError):
+                compare(directory, directory / "API", update=True)
+            self.assertFalse((directory / "API").exists())
+
+
 class SimulatorTests(unittest.TestCase):
     summary = {
         "result": "Passed", "totalTestCount": 119, "passedTests": 119,
@@ -133,6 +168,14 @@ class SimulatorTests(unittest.TestCase):
     def test_missing_runtime_is_a_failure(self):
         with self.assertRaises(ValueError):
             select_device({}, "26.2")
+
+    def test_immediate_task_tests_require_a_supported_runtime(self):
+        phone = {"name": "iPhone", "isAvailable": True, "udid": "phone"}
+        runtimes = {"com.apple.CoreSimulator.SimRuntime.iOS-18-6": [phone]}
+        with self.assertRaises(ValueError):
+            select_device(runtimes, "26.2", minimum_major=26)
+        runtimes["com.apple.CoreSimulator.SimRuntime.iOS-26-0"] = [phone]
+        self.assertEqual(select_device(runtimes, "26.2", minimum_major=26), "phone")
 
 
 if __name__ == "__main__":

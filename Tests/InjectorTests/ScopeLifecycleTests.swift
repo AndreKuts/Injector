@@ -97,6 +97,39 @@ struct ScopeLifecycleTests {
         }
     }
 
+    @Test(arguments: [Lifetime.scoped, .factory])
+    func resourceExposedThroughAProtocolAliasIsInvalidatedOnce(_ aliasLifetime: Lifetime) async throws {
+        let concrete = DependencyKey<Resource>()
+        let alias = DependencyKey<any ScopeResource>()
+        let builder = ContainerBuilder()
+        try builder.register(concrete, lifetime: .scoped) { _ in Resource() }
+        try builder.register(alias, lifetime: aliasLifetime) { try $0.resolve(concrete) }
+        let scope = builder.build()
+        let store = try scope.resolve(concrete)
+        #expect(try scope.resolve(alias) as? Resource === store)
+        await scope.close()
+        await scope.close()
+        #expect(await store.calls == 1)
+    }
+
+    @Test
+    func independentValueResourcesEachReceiveInvalidation() async throws {
+        struct Handle: ScopeResource {
+            let counter: Resource
+            func invalidate() async { await counter.invalidate() }
+        }
+        let counter = Resource()
+        let keys = [DependencyKey<Handle>(), DependencyKey<Handle>()]
+        let builder = ContainerBuilder()
+        for key in keys {
+            try builder.register(key, lifetime: .scoped) { _ in Handle(counter: counter) }
+        }
+        let scope = builder.build()
+        for key in keys { _ = try scope.resolve(key) }
+        await scope.close()
+        #expect(await counter.calls == 2)
+    }
+
     @Test
     func retainedClosedScopeDropsInputsCacheAndGraph() async throws {
         let key = DependencyKey<Token>()

@@ -27,7 +27,7 @@
             let result = try await #require(processExitsWith: .failure, observing: [\.standardErrorContent]) {
                 await MainActor.run {
                     InjectorRegistry.reset()
-                    let property = Injector<Int>()
+                    let property = Injected<Int>()
                     FileHandle.standardError.write(Data(Self.marker.utf8))
                     _ = property.wrappedValue
                 }
@@ -39,7 +39,7 @@
         func unboundDirectPropertyCannotReadFromTheRegistry() async throws {
             let result = try await #require(processExitsWith: .failure, observing: [\.standardErrorContent]) {
                 InjectorRegistry.inject(123)
-                let property = Injector<Int>(DependencyKey<Int>())
+                let property = Injected<Int>(DependencyKey<Int>())
                 FileHandle.standardError.write(Data(Self.marker.utf8))
                 _ = property.wrappedValue
             }

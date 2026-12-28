@@ -119,11 +119,13 @@ public final class DependencyInjector: Sendable {
     }
 }
 
-/// The opt-in, synchronized process-wide registry for keyless properties.
+/// The synchronized registry for keyless properties in one loaded copy of `InjectorUI`.
+///
+/// Link the same copy of both modules into all consumers that share an assembly context.
 public enum InjectorRegistry {
     private static let current = LockedState<DependencyInjector?>(nil)
 
-    /// Registers an existing instance under the inferred type for direct `@Injector` reads.
+    /// Registers an existing instance under the inferred type for direct `@Injected` reads.
     /// Swift may open an existential to its concrete type. Use `inject(_:as:)` for protocols.
     public static func inject<Value: Sendable>(_ instance: Value) {
         inject(instance, as: Value.self)

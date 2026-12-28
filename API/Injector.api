@@ -1,0 +1,112 @@
+public struct AsyncProvider<Value> : Swift.Sendable where Value : Swift.Sendable {
+  public struct Session : Swift.Sendable {
+    public let provider: Injector.AsyncProvider<Value>
+    public func invalidate() async
+  }
+  public init(_ factory: @escaping @Sendable () async throws -> Value)
+  public static func shared(priority: _Concurrency.TaskPriority? = nil, _ factory: @escaping @Sendable () async throws -> Value) -> Injector.AsyncProvider<Value>
+  public static func session<Context>(context: Context, priority: _Concurrency.TaskPriority? = nil, _ factory: @escaping @Sendable (Context) async throws -> Value) -> Injector.AsyncProvider<Value>.Session where Context : Swift.Sendable
+  public func callAsFunction() async throws -> Value
+}
+public enum Lifetime : Swift.Sendable {
+  case singleton
+  case scoped
+  case factory
+  public static func == (a: Injector.Lifetime, b: Injector.Lifetime) -> Swift.Bool
+  public func hash(into hasher: inout Swift.Hasher)
+  public var hashValue: Swift.Int {
+    get
+  }
+}
+final public class ContainerBuilder {
+  public init()
+  final public func register<Value>(_ key: Injector.DependencyKey<Value>, instance: Value, replacing: Swift.Bool = false, file: Swift.String = #fileID, line: Swift.UInt = #line) throws
+  final public func register<Value>(_ key: Injector.DependencyKey<Value>, lifetime: Injector.Lifetime = .factory, replacing: Swift.Bool = false, file: Swift.String = #fileID, line: Swift.UInt = #line, factory: @escaping (Injector.Resolver) throws -> Value) throws
+  final public func registerScopeInput<Value>(_ key: Injector.DependencyKey<Value>, replacing: Swift.Bool = false, file: Swift.String = #fileID, line: Swift.UInt = #line) throws
+  final public func build() -> Injector.Resolver
+  @objc deinit
+}
+final public class DependencyKey<Value> : Swift.Sendable {
+  public init(_ label: Swift.String? = nil)
+  @objc deinit
+}
+public struct ResolutionError : Swift.Error, Swift.CustomStringConvertible {
+  public enum Kind : Swift.String, Swift.Sendable {
+    case duplicateRegistration
+    case missingRegistration
+    case circularDependency
+    case scopeViolation
+    case scopeClosed
+    case missingScopeInput
+    case invalidValue
+    case factoryFailed
+    case depthLimitExceeded
+    public init?(rawValue: Swift.String)
+    public typealias RawValue = Swift.String
+    public var rawValue: Swift.String {
+      get
+    }
+  }
+  public struct Step : Swift.Sendable, Swift.Equatable {
+    public enum Subject : Swift.Sendable {
+      case service
+      case attempt
+      public static func == (a: Injector.ResolutionError.Step.Subject, b: Injector.ResolutionError.Step.Subject) -> Swift.Bool
+      public func hash(into hasher: inout Swift.Hasher)
+      public var hashValue: Swift.Int {
+        get
+      }
+    }
+    public let subject: Injector.ResolutionError.Step.Subject
+    public let id: Swift.Int
+    public let scope: Swift.Int?
+    public let lifetime: Injector.Lifetime?
+    public let label: Swift.String?
+    public static func == (a: Injector.ResolutionError.Step, b: Injector.ResolutionError.Step) -> Swift.Bool
+  }
+  public let kind: Injector.ResolutionError.Kind
+  public var file: Swift.String? {
+    get
+  }
+  public var line: Swift.UInt? {
+    get
+  }
+  public let underlyingError: (any Swift.Error)?
+  public var steps: [Injector.ResolutionError.Step] {
+    get
+  }
+  public var path: [Swift.String] {
+    get
+  }
+  public var description: Swift.String {
+    get
+  }
+}
+@_hasMissingDesignatedInitializers final public class Resolver {
+  public static let maximumFactoryDepth: Swift.Int
+  final public let id: Injector.ScopeID
+  final public var isClosed: Swift.Bool {
+    get
+  }
+  final public func makeScope() throws -> Injector.Resolver
+  final public func makeScope<Input>(with key: Injector.DependencyKey<Input>, value: Input) throws -> Injector.Resolver
+  final public func close(isolation: isolated (any _Concurrency.Actor)? = #isolation) async
+  final public func resolve<Value>(_ key: Injector.DependencyKey<Value>) throws -> Value
+  final public func resolveIfPresent<Value>(_ key: Injector.DependencyKey<Value>) throws -> Value?
+  @objc deinit
+}
+@_hasMissingDesignatedInitializers final public class ScopeID : Swift.Sendable {
+  @objc deinit
+}
+public protocol ScopeResource : Swift.Sendable {
+  func invalidate() async
+}
+extension Injector.AsyncProvider.Session : Injector.ScopeResource {
+}
+extension Injector.Lifetime : Swift.Equatable {}
+extension Injector.Lifetime : Swift.Hashable {}
+extension Injector.ResolutionError.Kind : Swift.Equatable {}
+extension Injector.ResolutionError.Kind : Swift.Hashable {}
+extension Injector.ResolutionError.Kind : Swift.RawRepresentable {}
+extension Injector.ResolutionError.Step.Subject : Swift.Equatable {}
+extension Injector.ResolutionError.Step.Subject : Swift.Hashable {}

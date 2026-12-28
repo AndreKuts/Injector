@@ -1,0 +1,62 @@
+public enum InjectingType : Swift.Sendable {
+  case singleton
+  case factory
+  case both
+  public static func == (a: InjectorUI.InjectingType, b: InjectorUI.InjectingType) -> Swift.Bool
+  public func hash(into hasher: inout Swift.Hasher)
+  public var hashValue: Swift.Int {
+    get
+  }
+}
+final public class DependencyInjector : Swift.Sendable {
+  public init()
+  final public func inject<Value>(for strategy: InjectorUI.InjectingType = .singleton, typeBuilder make: @escaping @Sendable (InjectorUI.DependencyInjector) throws -> Value) rethrows where Value : Swift.Sendable
+  final public func eject<Value>(type: Value.Type, from strategy: InjectorUI.InjectingType = .both) where Value : Swift.Sendable
+  final public func extractThrows<Value>(from strategy: InjectorUI.InjectingType = .both) throws -> Value where Value : Swift.Sendable
+  final public func extractOptional<Value>(from strategy: InjectorUI.InjectingType = .both) -> Value? where Value : Swift.Sendable
+  final public func extract<Value>(from strategy: InjectorUI.InjectingType = .both) -> Value where Value : Swift.Sendable
+  @objc deinit
+}
+public enum InjectorRegistry {
+  public static func inject<Value>(_ instance: Value) where Value : Swift.Sendable
+  public static func inject<Value>(_ instance: Value, as _: Value.Type) where Value : Swift.Sendable
+  public static func register(_ injector: InjectorUI.DependencyInjector)
+  public static func resolve() -> InjectorUI.DependencyInjector?
+  public static func reset()
+}
+public enum InjectionError : Swift.String, Swift.Error {
+  case missingContext
+  case missingRegistry
+  case missingDependency
+  case invalidValue
+  case circularDependency
+  case depthLimitExceeded
+  public init?(rawValue: Swift.String)
+  public typealias RawValue = Swift.String
+  public var rawValue: Swift.String {
+    get
+  }
+}
+public struct InjectedValue<Service> : Swift.Sendable where Service : Swift.Sendable {
+  public func callAsFunction() throws -> Service
+}
+@propertyWrapper public struct Injected<Value> : Swift.Sendable where Value : Swift.Sendable {
+  public var wrappedValue: Value {
+    get
+  }
+  public var projectedValue: Swift.Result<Value, any Swift.Error> {
+    get
+  }
+  public init(_ strategy: InjectorUI.InjectingType = .both)
+  public init(_ strategy: InjectorUI.InjectingType = .both, using injector: InjectorUI.DependencyInjector)
+  public init<Key>(_ key: Key, as _: Value.Type = Value.self) where Key : Injector.DependencyKey<Value>
+  public init<Service>(_ key: Injector.DependencyKey<Service>) where Value == InjectorUI.InjectedValue<Service>, Service : Swift.Sendable
+}
+extension Injector.Resolver {
+  final public func inject<Model>(_ make: () throws -> Model) throws -> Model
+}
+extension InjectorUI.InjectingType : Swift.Equatable {}
+extension InjectorUI.InjectingType : Swift.Hashable {}
+extension InjectorUI.InjectionError : Swift.Equatable {}
+extension InjectorUI.InjectionError : Swift.Hashable {}
+extension InjectorUI.InjectionError : Swift.RawRepresentable {}

@@ -67,11 +67,46 @@ func measure(
         precondition(checksum == expected)
         if index >= 3 { samples.append(Double(elapsed) / Double(count)) }
     }
-    samples.sort()
+    report(label, count: count, samples: samples)
+}
+
+func report(_ label: String, count: Int, samples unsorted: [Double]) {
+    let samples = unsorted.sorted()
     let median = samples[samples.count / 2]
     let p95 = samples[(samples.count * 95 + 99) / 100 - 1]
     let bounds = "\(samples[0])...\(samples[samples.count - 1])"
     print("\(label) | \(count) | \(median) | \(p95) | \(bounds)")
+}
+
+// Fixed total work per batch. These averages measure aggregate throughput, not request latency.
+func measureProviders(workers: Int, shared: Bool) async throws {
+    let providers = (1...workers).map { value in
+        shared ? AsyncProvider.shared { value } : AsyncProvider { value }
+    }
+    for provider in providers { _ = try await provider() }
+    let perWorker = 16_384 / workers
+    let count = perWorker * workers
+    var samples = [Double]()
+    for index in 0..<44 {
+        let start = DispatchTime.now().uptimeNanoseconds
+        let checksum = try await withThrowingTaskGroup(of: Int.self) { tasks in
+            for provider in providers {
+                tasks.addTask {
+                    var subtotal = 0
+                    for _ in 0..<perWorker { subtotal += try await provider() }
+                    return subtotal
+                }
+            }
+            var total = 0
+            for try await subtotal in tasks { total += subtotal }
+            return total
+        }
+        let elapsed = DispatchTime.now().uptimeNanoseconds - start
+        precondition(checksum == workers * (workers + 1) / 2 * perWorker)
+        if index >= 3 { samples.append(Double(elapsed) / Double(count)) }
+    }
+    let label = shared ? "Independent warm shared providers" : "Independent plain providers"
+    report("\(label) (\(workers) tasks)", count: count, samples: samples)
 }
 
 @inline(never)
@@ -159,4 +194,9 @@ for width in [1_000, 10_000] {
     try measureLookup("Cached sweep (\(width) keys)", count: width, varyingID: true) {
         try wide.resolve(keys[$0])
     }
+}
+
+for workers in [1, 4, 16, 32] {
+    try await measureProviders(workers: workers, shared: false)
+    try await measureProviders(workers: workers, shared: true)
 }
