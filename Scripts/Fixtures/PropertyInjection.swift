@@ -8,25 +8,29 @@ import InjectorUI
 private let title = Injector.DependencyKey<String>()
 private let local = DependencyKey<Mutable>()
 
-private nonisolated struct PublicProfile: Sendable {
-    func name() -> String { "Store" }
-}
-
 private final class Mutable {
     var count = 0
 }
 
-private nonisolated struct Worker: Sendable {
-    @Injected
-    private var profile: PublicProfile
+// Keep synchronous reads available to detached tasks under both isolation defaults.
+// Swift 6.2 rejects an explicit nonisolated modifier on a type with wrapped properties.
+private nonisolated enum Storefront {
+    struct PublicProfile: Sendable {
+        func name() -> String { "Store" }
+    }
 
-    @Injected(title)
-    var text: String
+    struct Worker: Sendable {
+        @Injected
+        private var profile: PublicProfile
 
-    @Injected(title)
-    var checked
+        @Injected(title)
+        var text: String
 
-    func name() -> String { profile.name() + text }
+        @Injected(title)
+        var checked
+
+        func name() -> String { profile.name() + text }
+    }
 }
 
 #if NONSENDABLE_PROPERTY
@@ -59,10 +63,10 @@ private nonisolated struct Worker: Sendable {
         var value: Int
     }
 #elseif INJECT_ASYNC
-    private func makeWorker(in scope: Injector.Resolver) throws -> Worker {
+    private func makeWorker(in scope: Injector.Resolver) throws -> Storefront.Worker {
         try scope.inject {
             await Task.yield()
-            return Worker()
+            return Storefront.Worker()
         }
     }
 #else
@@ -90,17 +94,17 @@ private nonisolated struct Worker: Sendable {
             var builder = RegistryBuilder()
             try builder.register(1, as: String.self)
         #elseif WRONG_PROPERTY_TYPE
-            let worker = try scope.inject { Worker() }
+            let worker = try scope.inject { Storefront.Worker() }
             let _: Int = worker.text
         #else
             try InjectorRegistry.configure { registry in
-                try registry.register(PublicProfile())
+                try registry.register(Storefront.PublicProfile())
                 try registry.register(for: .factory) { source in
-                    let profile: PublicProfile = try source.extractThrows()
+                    let profile: Storefront.PublicProfile = try source.extractThrows()
                     return profile.name()
                 }
             }
-            let worker = try scope.inject { Worker() }
+            let worker = try scope.inject { Storefront.Worker() }
             _ = try worker.checked()
             _ = await Task.detached { worker.name() }.value
         #endif
