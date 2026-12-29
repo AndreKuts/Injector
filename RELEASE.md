@@ -1,19 +1,20 @@
 # Release and adoption checks
 
-Injector is distributed as Swift source. The release version in this checkout is `2.0.0`. A local test run or a temporary tag used by a fixture does not constitute a published release.
+Injector is distributed as Swift source. The API baseline for 2.1.0 is `2.0.0`. A local test run or a temporary tag used by a fixture does not constitute a published release.
 
 ## Verify the candidate locally
 
-Run these checks on the reviewed commit in a clean, full clone with the 1.3.0 tag. Use the intended version consistently in both commands.
+Run these checks on the reviewed commit in a clean, full clone with the 1.3.0 and 2.0.0 tags. Use the intended version consistently in both commands.
 
 ```sh
-python3 -B Scripts/check_release.py --candidate 2.0.0
-bash Scripts/check-client.sh 2.0.0
+python3 -B Scripts/check_release.py --candidate 2.1.0
+bash Scripts/check-client.sh 2.1.0
 bash Scripts/check-migration.sh
+bash Scripts/check-upgrade.sh
 bash Scripts/check-sdk.sh
 ```
 
-The first check rejects a dirty tree and a candidate tag pointing elsewhere. Record the commit and tree it prints. The second builds both products from a temporary exact version and checks the resolved revision. It also verifies that session input is released on the owner's executor. The migration check uses a separate synthetic stable 2.0.0 tag to exercise incompatible major ranges, upgrade and rollback. These scripts leave the source repository's tags unchanged.
+The first check rejects a dirty tree and a candidate tag pointing elsewhere. Record the commit and tree it prints. The second builds both products from a temporary exact version and checks the resolved revision. It also verifies that session input is released on the owner's executor. The migration check uses a separate synthetic stable 2.0.0 tag to exercise incompatible major ranges, upgrade and rollback. The 2.x upgrade check uses the original 2.0.0 client throughout, verifies each revision and restores its saved lockfile with strict resolution. Both scripts use local fixture tags and leave the source repository's tags unchanged.
 
 ## Multiple frameworks
 
@@ -33,7 +34,7 @@ Check for the same dynamic library paths and for repeated definitions of the sam
 
 ## Candidate API and evidence
 
-The [core](API/Injector.api) and [wrapper](API/InjectorUI.api) snapshots cover the macOS Swift 6 public declarations. The only signature change from [RC.1](https://github.com/AndreKuts/Injector/commit/68816d70bd506bfb61c8f95dc386b92ea625c1cc) replaces the nominal `InjectorUI.Injector` and its `Injected` alias with the nominal `InjectorUI.Injected`. See [migration](MIGRATION.md#upgrade-from-200-rc1). The SDK check compares a fresh build against the snapshots even before the first stable 2.x release. Swift 5 clients use the compatibility manifest and a separate versioned build.
+The [core](API/Injector.api) and [wrapper](API/InjectorUI.api) snapshots cover the macOS Swift 6 public declarations. The 2.1 changes add `RegistryBuilder`, `RegistryError`, `DependencyInjector.isFrozen` and `InjectorRegistry.configure`. The [migration guide](MIGRATION.md) covers earlier versions. The SDK check compares a fresh build against the snapshots. The released 2.0.0 client must also run unchanged against the candidate. Swift 5 clients use the compatibility manifest and a separate versioned build.
 
 Before publication collect the run's verification archive and match `revision.txt` to the intended commit and tree. Preserve the archive with the draft release before publishing it. The CI retention window is 90 days. Keep the tagged API snapshots, release notes and revision available after that window. Include toolchains, raw interfaces, test results, benchmarks and the workflow URL in the archived evidence.
 

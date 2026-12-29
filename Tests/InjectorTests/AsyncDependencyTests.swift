@@ -156,7 +156,18 @@ struct AsyncDependencyTests {
         }
         await link.set(origin)
         let first = Task { try await origin() }
-        defer { release.finish() }
+        let timeout = Task {
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+            Issue.record("The prefetch did not resolve while its origin was held.")
+            publish.finish()
+            signal.finish()
+            release.finish()
+            await dependent.invalidate()
+        }
+        defer {
+            timeout.cancel()
+            release.finish()
+        }
         var iterator = handles.makeAsyncIterator()
         let prefetch = try #require(await iterator.next())
         for await _ in started {}
@@ -351,7 +362,7 @@ extension AsyncDependencyTests {
 }
 
 extension AsyncDependencyTests {
-    private final class Cleanup: Sendable {
+    private final class Cleanup: Error {
         let executing: AsyncStream<Void>.Continuation
         let release: DispatchSemaphore
 
@@ -363,7 +374,7 @@ extension AsyncDependencyTests {
         deinit {
             executing.finish()
             if release.wait(timeout: .now() + 3) == .timedOut {
-                Issue.record("Releasing an idle factory or cached result blocked provider bookkeeping.")
+                Issue.record("Releasing client state blocked provider bookkeeping.")
             }
         }
     }
@@ -388,5 +399,97 @@ extension AsyncDependencyTests {
         await #expect(throws: CancellationError.self) { try await session.provider() }
         release.signal()
         await logout.value
+    }
+}
+
+extension AsyncDependencyTests {
+    // Park only the requester, leaving the factory and the test free to run. Once
+    // the next job is enqueued its continuation already owns the factory result.
+    @available(macOS 15, iOS 18, tvOS 18, watchOS 11, visionOS 2, *)
+    private final class ReplyExecutor: TaskExecutor {
+        private let queue = DispatchQueue(label: "InjectorTests.reply")
+        private let queued = DispatchSemaphore(value: 0)
+        private let release = DispatchSemaphore(value: 0)
+
+        func enqueue(_ job: consuming ExecutorJob) {
+            let pending = UnownedJob(job)
+            queued.signal()
+            queue.async { [self] in
+                pending.runSynchronously(on: asUnownedTaskExecutor())
+            }
+        }
+
+        func parkReply(finishing factory: AsyncStream<Void>.Continuation) async -> Bool {
+            await withCheckedContinuation { continuation in
+                // Run after all requester jobs leading up to the factory. Neither
+                // bounded semaphore wait occupies a Swift cooperative worker.
+                queue.async { [self] in
+                    while queued.wait(timeout: .now()) == .success {}
+                    factory.finish()
+                    let received = queued.wait(timeout: .now() + 3) == .success
+                    continuation.resume(returning: received)
+                    if release.wait(timeout: .now() + 3) == .timedOut {
+                        Issue.record("The requester was not released after the reply was queued.")
+                    }
+                }
+            }
+        }
+
+        func resume() { release.signal() }
+    }
+
+    enum DeliveryRace: CaseIterable, Sendable {
+        case logoutAfterSuccess, cancellationAfterFailure
+    }
+
+    @Test(.serialized, arguments: DeliveryRace.allCases)
+    func discardingAnUndeliveredReplyDoesNotBlockOtherProviders(_ race: DeliveryRace) async throws {
+        guard #available(macOS 15, iOS 18, tvOS 18, watchOS 11, visionOS 2, *) else { return }
+        let executor = ReplyExecutor()
+        let (started, start) = AsyncStream<Void>.makeStream()
+        let (gate, finish) = AsyncStream<Void>.makeStream()
+        let (dropping, dropped) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let owner = AsyncProvider.session(context: race) { mode in
+            start.finish()
+            for await _ in gate {}
+            let payload = Cleanup(dropped, release)
+            if mode == .cancellationAfterFailure { throw payload }
+            return payload
+        }
+        let other = AsyncProvider.shared { 11 }
+        #expect(try await other() == 11)
+        let request = Task(executorPreference: executor) { _ = try await owner.provider() }
+        let timeout = Task {
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+            Issue.record("The undelivered reply was not discarded.")
+            start.finish()
+            finish.finish()
+            dropped.finish()
+            release.signal()
+            executor.resume()
+            await owner.invalidate()
+        }
+        defer {
+            timeout.cancel()
+            release.signal()
+        }
+        for await _ in started {}
+        let queued = await executor.parkReply(finishing: finish)
+        if race == .logoutAfterSuccess {
+            await owner.invalidate()
+        } else {
+            request.cancel()
+        }
+        executor.resume()
+        try #require(queued)
+        for await _ in dropping {}
+        // The independent provider must complete before the last reference
+        // to the discarded result can finish deinitializing.
+        #expect(try await other() == 11)
+        release.signal()
+        await #expect(throws: CancellationError.self) { try await request.value }
+        await owner.invalidate()
+        await #expect(throws: CancellationError.self) { try await owner.provider() }
     }
 }

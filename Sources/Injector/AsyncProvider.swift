@@ -184,8 +184,17 @@ private final class SharedResource<Value: Sendable> {
         }
     }
 
-    func value() async throws -> Value {
-        if case .ready(let value) = state { return value }
+    // A waiter can hold the last reference to a result after cancellation or logout.
+    // Discard it here so client deinitializers cannot block the shared coordinator.
+    nonisolated func value() async throws -> Value {
+        let delivery = await receive()
+        if delivery.invalidated { throw CancellationError() }
+        try Task.checkCancellation()
+        return try delivery.result.get()
+    }
+
+    private func receive() async -> (result: Result<Value, Error>, invalidated: Bool) {
+        if case .ready(let value) = state { return (.success(value), false) }
         nextID += 1
         let id = nextID
         let result = await withTaskCancellationHandler {
@@ -196,9 +205,8 @@ private final class SharedResource<Value: Sendable> {
             Task { await self.cancel(id) }
         }
         // Logout can win the actor turn between resuming a waiter and its return.
-        if case .invalidated = state { throw CancellationError() }
-        try Task.checkCancellation()
-        return try result.get()
+        if case .invalidated = state { return (result, true) }
+        return (result, false)
     }
 
     private func enqueue(_ continuation: Continuation, id: UInt64) {

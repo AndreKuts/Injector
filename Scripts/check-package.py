@@ -88,7 +88,7 @@ def check_docs(scratch, compiler):
 
 def check_fixture(compiler, name, expectations):
     fixture = ROOT / "Scripts/Fixtures" / name
-    subprocess.run([*compiler, fixture], check=True)
+    compile_client(compiler, fixture)
     for flag, fragments in expectations.items():
         result = subprocess.run([*compiler, "-D", flag, fixture], capture_output=True, text=True)
         if result.returncode == 0:
@@ -122,6 +122,10 @@ def check_isolation(compiler, scratch):
         "MUTABLE_LOOKUP": ("Mutable", "Sendable"),
         "MUTABLE_FACTORY_RESULT": ("Mutable", "Sendable"),
         "MUTABLE_FACTORY_CAPTURE": ("capture of 'state'", "Sendable"),
+        "MUTABLE_BUILDER_INSTANCE": ("Mutable", "Sendable"),
+        "MUTABLE_BUILDER_RESULT": ("Mutable", "Sendable"),
+        "MUTABLE_BUILDER_CAPTURE": ("capture of 'state'", "Sendable"),
+        "WRONG_BUILDER_TYPE": ("Int", "String"),
         "INJECT_ASYNC": ("async", "synchronous"),
         "WRONG_PROPERTY_TYPE": ("String", "Int"),
     })

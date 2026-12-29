@@ -16,6 +16,9 @@ package final class FactoryStack {
     private var resolver: Resolver?
     private var frameTask: UnsafeCurrentTask?
     private var bindingFailure: (any Error)?
+    // InjectorUI supplies its snapshot and error. Core does not import the wrapper module.
+    private typealias RegistryFrame = (source: AnyObject, missingContext: any Error)
+    private var registry: RegistryFrame?
     private var registryFactories: Set<ObjectIdentifier> = []
 
     package static var current: FactoryStack {
@@ -45,10 +48,27 @@ package final class FactoryStack {
     // the owner is returned or committed to a scoped or singleton cache.
     package func bind<Value: Sendable>(_ key: DependencyKey<Value>) -> Result<Value, any Error>? {
         // An immediate task can start on the same thread before the enclosing factory returns.
-        guard let resolver, withUnsafeCurrentTask(body: { $0 == frameTask }) else { return nil }
+        guard withUnsafeCurrentTask(body: { $0 == frameTask }) else { return nil }
+        guard let resolver else {
+            if let registry, bindingFailure == nil { bindingFailure = registry.missingContext }
+            return nil
+        }
+        return captureBinding { try resolver.resolve(key) }
+    }
+
+    // A checked owner must not leave construction with a dependency that could
+    // silently come from a later registry when its property is first accessed.
+    package func bindRegistry<Value: Sendable>(
+        _ resolve: (AnyObject) throws -> Value
+    ) -> Result<Value, any Error>? {
+        guard let source = registrySource else { return nil }
+        return captureBinding { try resolve(source) }
+    }
+
+    private func captureBinding<Value>(_ resolve: () throws -> Value) -> Result<Value, any Error> {
         if let bindingFailure { return .failure(bindingFailure) }
         do {
-            return .success(try resolver.resolve(key))
+            return .success(try resolve())
         } catch {
             bindingFailure = error
             return .failure(error)
@@ -63,15 +83,41 @@ package final class FactoryStack {
         }
     }
 
+    // Bind nested synchronous keyless reads to the active snapshot, even during a swap.
+    package var registrySource: AnyObject? {
+        guard let registry, withUnsafeCurrentTask(body: { $0 == frameTask }) else { return nil }
+        return registry.source
+    }
+
+    // A keyed property cannot throw from its initializer. Reject its owner before
+    // a checked registry factory can return or cache it.
+    package func checkedRegistryFactory<Output>(
+        source: AnyObject,
+        missingContext: any Error,
+        _ make: () throws -> Output
+    ) throws -> Output {
+        try withFrame(nil, registry: (source, missingContext)) {
+            let output = try make()
+            if let bindingFailure { throw bindingFailure }
+            return output
+        }
+    }
+
     // A registry factory must never inherit the account of its first caller.
     package func withoutResolver<Output>(_ make: () throws -> Output) rethrows -> Output {
         try withFrame(nil, make)
     }
 
-    private func withFrame<Output>(_ next: Resolver?, _ make: () throws -> Output) rethrows -> Output {
+    private func withFrame<Output>(
+        _ next: Resolver?,
+        registry nextRegistry: RegistryFrame? = nil,
+        _ make: () throws -> Output
+    ) rethrows -> Output {
         // Nested lookups often reuse the same resolver. Isolate only their failure state
         // when both the task and the binding context already match.
-        if next === resolver, bindingFailure == nil, withUnsafeCurrentTask(body: { $0 == frameTask }) {
+        if next === resolver, nextRegistry == nil, registry == nil, bindingFailure == nil,
+            withUnsafeCurrentTask(body: { $0 == frameTask })
+        {
             defer { bindingFailure = nil }
             return try make()
         }
@@ -80,6 +126,10 @@ package final class FactoryStack {
             let previous = resolver
             let previousTask = frameTask
             let previousFailure = bindingFailure
+            let previousRegistry = registry
+            // An explicit graph may supply keys inside a checked factory. Its
+            // keyless lookups still use that factory's snapshot in the same task.
+            registry = next != nil && task == previousTask ? previousRegistry : nextRegistry
             resolver = next
             frameTask = task
             bindingFailure = nil
@@ -87,6 +137,7 @@ package final class FactoryStack {
                 resolver = previous
                 frameTask = previousTask
                 bindingFailure = previousFailure
+                registry = previousRegistry
             }
             return try make()
         }

@@ -230,16 +230,21 @@ public final class Resolver {
             stack.leave()
             if outermost { graph.activeStack = nil }
         }
+        // Ownership starts when a scoped factory returns, before assemble validates
+        // keyed properties. Roll back an uncommitted result on any subsequent error.
+        var uncommitted: (any StoredDependency)?
+        defer { if let uncommitted { cache.reject(uncommitted) } }
         let output: (any StoredDependency)?
         do {
             let factoryResolver = restricted ? graph.singletonResolver : self
             output = try stack.assemble(factoryResolver) {
                 let value = try make(factoryResolver)
-                // Hand off before binding validation can discard the output. A singleton
-                // still belongs to the graph and may be needed by independent live scopes.
-                if lifetime == .scoped, cache.closing != nil {
-                    cache.invalidateOnClose(value)
-                    throw ResolutionError(.scopeClosed)
+                if lifetime == .scoped {
+                    if cache.closing != nil {
+                        cache.invalidateOnClose(value)
+                        throw ResolutionError(.scopeClosed)
+                    }
+                    uncommitted = value
                 }
                 return value
             }
@@ -259,7 +264,12 @@ public final class Resolver {
         }
         switch lifetime {
         case .singleton: entry.registration.source = .instance(stored)
-        case .scoped: cache.store(stored, for: key)
+        case .scoped:
+            guard !cache.wasRejected(stored) else {
+                throw ResolutionError(.invalidValue, key: key, scope: scope, registration: entry.registration)
+            }
+            cache.store(stored, for: key)
+            uncommitted = nil
         case .factory: break
         }
         return stored.value

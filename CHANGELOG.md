@@ -2,6 +2,24 @@
 
 This page describes changes for package consumers.
 
+## 2.1.0
+
+### Registry and property injection
+
+- Publish immutable registries with `InjectorRegistry.configure` or build local snapshots with `RegistryBuilder`. Existing `@Injected` declarations and the mutable registration API remain available.
+- Reject duplicate type and lifetime pairs before invoking the builder. Explicit replacement preserves unselected slots.
+- Check keyless dependencies and keyed context during eager and on-demand factory construction. Nested lookups stay on the same snapshot while the app replaces the registry.
+- Keep the SwiftUI integration test compatible with Swift 6.4 development snapshots through the model's isolated caption setter.
+
+### Lifecycle and verification
+
+- Stop rejected scoped resources when a keyed binding fails after the factory returns. Closing waits for cleanup, preserves existing aliases and prevents reusing a rejected object.
+- Keep a caller-owned reference input alive through scoped aliases without invalidating it, including during reentrant closure.
+- Release undelivered values and errors outside the shared provider coordinator during cancellation and logout.
+- Isolate the release of registry entries from the caller's account when a factory removes itself or a registration changes.
+- Document mixed registry and graph construction, inferred accessors, deferred session owners and property copy behavior.
+- Verify the shipped 2.0.0 client across upgrade and pinned rollback. Compare iOS test and argument identities with and without Thread Sanitizer.
+
 ## 2.0.0
 
 The first stable 2.x release introduces typed dependency keys, independent account scopes and cancellable session providers. The optional `InjectorUI` product supports both app-wide and scoped `@Injected` properties, including in background services. Read the [migration guide](MIGRATION.md) before updating from 1.x or RC.1.

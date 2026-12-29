@@ -8,7 +8,8 @@ public enum InjectingType : Swift.Sendable {
     get
   }
 }
-final public class DependencyInjector : Swift.Sendable {
+@_hasMissingDesignatedInitializers final public class DependencyInjector : Swift.Sendable {
+  final public let isFrozen: Swift.Bool
   public init()
   final public func inject<Value>(for strategy: InjectorUI.InjectingType = .singleton, typeBuilder make: @escaping @Sendable (InjectorUI.DependencyInjector) throws -> Value) rethrows where Value : Swift.Sendable
   final public func eject<Value>(type: Value.Type, from strategy: InjectorUI.InjectingType = .both) where Value : Swift.Sendable
@@ -18,6 +19,7 @@ final public class DependencyInjector : Swift.Sendable {
   @objc deinit
 }
 public enum InjectorRegistry {
+  public static func configure(_ configure: (inout InjectorUI.RegistryBuilder) throws -> Swift.Void) rethrows
   public static func inject<Value>(_ instance: Value) where Value : Swift.Sendable
   public static func inject<Value>(_ instance: Value, as _: Value.Type) where Value : Swift.Sendable
   public static func register(_ injector: InjectorUI.DependencyInjector)
@@ -55,8 +57,25 @@ public struct InjectedValue<Service> : Swift.Sendable where Service : Swift.Send
 extension Injector.Resolver {
   final public func inject<Model>(_ make: () throws -> Model) throws -> Model
 }
+public enum RegistryError : Swift.String, Swift.Error {
+  case duplicateRegistration
+  public init?(rawValue: Swift.String)
+  public typealias RawValue = Swift.String
+  public var rawValue: Swift.String {
+    get
+  }
+}
+public struct RegistryBuilder {
+  public init()
+  public mutating func register<Value>(_ instance: @autoclosure () throws -> Value, as _: Value.Type = Value.self, replacing: Swift.Bool = false) throws where Value : Swift.Sendable
+  public mutating func register<Value>(for strategy: InjectorUI.InjectingType = .singleton, replacing: Swift.Bool = false, factory make: @escaping @Sendable (InjectorUI.DependencyInjector) throws -> Value) throws where Value : Swift.Sendable
+  public func build() -> InjectorUI.DependencyInjector
+}
 extension InjectorUI.InjectingType : Swift.Equatable {}
 extension InjectorUI.InjectingType : Swift.Hashable {}
 extension InjectorUI.InjectionError : Swift.Equatable {}
 extension InjectorUI.InjectionError : Swift.Hashable {}
 extension InjectorUI.InjectionError : Swift.RawRepresentable {}
+extension InjectorUI.RegistryError : Swift.Equatable {}
+extension InjectorUI.RegistryError : Swift.Hashable {}
+extension InjectorUI.RegistryError : Swift.RawRepresentable {}

@@ -47,6 +47,42 @@
         }
 
         @Test
+        func aFrozenSnapshotRejectsAnEagerWriteBeforeInvokingClientCode() async throws {
+            let result = try await #require(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+                let registry = RegistryBuilder().build()
+                FileHandle.standardError.write(Data(Self.marker.utf8))
+                registry.inject { _ in
+                    FileHandle.standardError.write(Data("Factory ran".utf8))
+                    return 1
+                }
+            }
+            let output = String(decoding: result.standardErrorContent, as: UTF8.self)
+            #expect(output.contains(Self.marker))
+            #expect(!output.contains("Factory ran"))
+        }
+
+        @Test
+        func anAliasOfAPublishedSnapshotCannotEjectServices() async throws {
+            let result = try await #require(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+                try InjectorRegistry.configure { try $0.register(42) }
+                guard let alias = InjectorRegistry.resolve() else { return }
+                FileHandle.standardError.write(Data(Self.marker.utf8))
+                alias.eject(type: Int.self)
+            }
+            #expect(String(decoding: result.standardErrorContent, as: UTF8.self).contains(Self.marker))
+        }
+
+        @Test
+        func legacyShorthandCannotMutateThePublishedSnapshot() async throws {
+            let result = try await #require(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+                try InjectorRegistry.configure { try $0.register(42) }
+                FileHandle.standardError.write(Data(Self.marker.utf8))
+                InjectorRegistry.inject(43)
+            }
+            #expect(String(decoding: result.standardErrorContent, as: UTF8.self).contains(Self.marker))
+        }
+
+        @Test
         func nilSingletonTrapsAtRegistration() async throws {
             let result = try await #require(processExitsWith: .failure, observing: [\.standardErrorContent]) {
                 await MainActor.run {

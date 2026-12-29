@@ -8,7 +8,7 @@ import InjectorUI
 private let title = Injector.DependencyKey<String>()
 private let local = DependencyKey<Mutable>()
 
-private struct PublicProfile: Sendable {
+private nonisolated struct PublicProfile: Sendable {
     func name() -> String { "Store" }
 }
 
@@ -16,7 +16,7 @@ private final class Mutable {
     var count = 0
 }
 
-private struct Worker: Sendable {
+private nonisolated struct Worker: Sendable {
     @Injected
     private var profile: PublicProfile
 
@@ -77,11 +77,29 @@ private struct Worker: Sendable {
             DependencyInjector().inject(for: .factory) { _ in Mutable() }
         #elseif MUTABLE_FACTORY_CAPTURE
             DependencyInjector().inject(for: .factory) { _ in state.count }
+        #elseif MUTABLE_BUILDER_INSTANCE
+            var builder = RegistryBuilder()
+            try builder.register(state)
+        #elseif MUTABLE_BUILDER_RESULT
+            var builder = RegistryBuilder()
+            try builder.register(for: .factory) { _ in Mutable() }
+        #elseif MUTABLE_BUILDER_CAPTURE
+            var builder = RegistryBuilder()
+            try builder.register(for: .factory) { _ in state.count }
+        #elseif WRONG_BUILDER_TYPE
+            var builder = RegistryBuilder()
+            try builder.register(1, as: String.self)
         #elseif WRONG_PROPERTY_TYPE
             let worker = try scope.inject { Worker() }
             let _: Int = worker.text
         #else
-            InjectorRegistry.inject(PublicProfile())
+            try InjectorRegistry.configure { registry in
+                try registry.register(PublicProfile())
+                try registry.register(for: .factory) { source in
+                    let profile: PublicProfile = try source.extractThrows()
+                    return profile.name()
+                }
+            }
             let worker = try scope.inject { Worker() }
             _ = try worker.checked()
             _ = await Task.detached { worker.name() }.value

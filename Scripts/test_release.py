@@ -130,11 +130,17 @@ class InterfaceTests(unittest.TestCase):
 
 
 class SimulatorTests(unittest.TestCase):
+    phone = {
+        "deviceId": "phone-1", "deviceName": "iPhone 17", "architecture": "arm64", "modelName": "iPhone 17",
+        "platform": "iOS Simulator", "osBuildNumber": "23C54", "osVersion": "26.2",
+    }
+    plan = {"configurationId": "1", "configurationName": "Test Scheme Action"}
     summary = {
         "result": "Passed", "totalTestCount": 119, "passedTests": 119,
         "failedTests": 0, "skippedTests": 0, "expectedFailures": 0,
         "devicesAndConfigurations": [
-            {"passedTests": 142, "failedTests": 0, "skippedTests": 0, "expectedFailures": 0}
+            {"passedTests": 142, "failedTests": 0, "skippedTests": 0, "expectedFailures": 0,
+             "device": phone, "testPlanConfiguration": plan}
         ],
     }
 
@@ -153,6 +159,55 @@ class SimulatorTests(unittest.TestCase):
         ):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 verify_pair(report, {**report, **change})
+
+    def test_device_runtime_and_plan_must_match_even_with_equal_counts(self):
+        row = self.summary["devicesAndConfigurations"][0]
+        for field in ("device", "testPlanConfiguration"):
+            for key in row[field]:
+                changed = {**row, field: {**row[field], key: "different"}}
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    verify_pair(self.summary, {**self.summary, "devicesAndConfigurations": [changed]})
+            missing = {**self.summary, "devicesAndConfigurations": [{**row, field: {}}]}
+            with self.subTest(missing=field), self.assertRaises(ValueError):
+                verify_pair(missing, missing)
+
+    def test_destination_order_is_irrelevant_but_run_counts_must_match_per_device(self):
+        first = self.summary["devicesAndConfigurations"][0]
+        second = {**first, "device": {**self.phone, "deviceId": "phone-2"}}
+        report = {**self.summary, "devicesAndConfigurations": [first, second]}
+        verify_pair(report, {**report, "devicesAndConfigurations": [second, first]})
+        with self.assertRaises(ValueError):
+            verify_pair(report, {**report, "devicesAndConfigurations": [
+                {**first, "passedTests": 141}, {**second, "passedTests": 143}
+            ]})
+
+    def test_case_and_argument_identity_is_checked_independently_of_order_and_timing(self):
+        row = {**self.summary["devicesAndConfigurations"][0], "passedTests": 3}
+        report = {**self.summary, "passedTests": 2, "totalTestCount": 2, "devicesAndConfigurations": [row]}
+        test = {"nodeType": "Test Case", "nodeIdentifierURL": "test://app/suite/first", "result": "Passed"}
+        yes = {"nodeType": "Arguments", "nodeIdentifierURL": "test://app/suite/second?args=1", "result": "Passed"}
+        no = {**yes, "nodeIdentifierURL": "test://app/suite/second?args=0"}
+        parameterized = {**test, "nodeIdentifierURL": "test://app/suite/second", "children": [yes, no]}
+
+        def details(*nodes):
+            return {"devices": [self.phone], "testPlanConfigurations": [self.plan],
+                    "testNodes": [{"nodeType": "Test Suite", "children": nodes}]}
+
+        cases = details(test, parameterized)
+        reordered = details({**parameterized, "children": [no, yes]}, {**test, "duration": "0.01s"})
+        self.assertIn("matching test", verify_pair(report, report, cases, reordered))
+        for invalid in (
+            None, {}, details(test), details(test, test),
+            details({**test, "nodeIdentifierURL": "test://app/suite/other"}, parameterized),
+            details({**test, "result": "Skipped"}, parameterized),
+            details(test, {**parameterized, "children": [yes]}),
+            details(test, {**parameterized, "children": [yes, yes]}),
+            details(test, {**parameterized, "children": [yes, {**no, "result": "Skipped"}]}),
+            {**cases, "devices": [{**self.phone, "osVersion": "0.1"}]},
+            {**cases, "testPlanConfigurations": []},
+        ):
+            with self.subTest(details=invalid), self.assertRaises(ValueError):
+                verify_pair(report, report, cases, invalid)
 
     def test_empty_partial_or_unsuccessful_reports_fail(self):
         device = self.summary["devicesAndConfigurations"][0]

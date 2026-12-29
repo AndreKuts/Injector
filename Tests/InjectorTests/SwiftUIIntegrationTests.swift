@@ -23,11 +23,16 @@
             @Injected(Keys.account)
             private var account: String
 
-            var caption = ""
+            private var caption = ""
             var heading: String { account + " · " + caption }
 
             init() throws {
-                caption = try $account.get()
+                // Swift 6.4-dev rejects a direct observed property write here after reading self.
+                setCaption(try $account.get())
+            }
+
+            func setCaption(_ value: String) {
+                caption = value
             }
         }
 
@@ -61,7 +66,7 @@
 
             func apply(_ caption: String, for session: ScopeID) {
                 guard let scope, scope.id === session, !scope.isClosed else { return }
-                model?.caption = caption
+                model?.setCaption(caption)
             }
 
             func signOut() async {

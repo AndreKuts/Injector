@@ -2,13 +2,15 @@
 
 Injector is a Swift dependency graph for assembling features, sharing resources and separating signed-in sessions. The application declares typed keys, registers services and passes dependencies to feature initializers. Feature modules can stay independent of Injector.
 
-**Injector 2.0.0** introduces typed keys, scoped resources and the optional `@Injected` property wrapper. See [migration from 1.x or RC.1](MIGRATION.md) for the typed graph and the optional 1.3-style registry in `InjectorUI`. There are no external package dependencies, build plugins, generated sources or binary targets.
+**Injector 2.1.0** adds an immutable registry, duplicate checks and checked factories. Both `@Injected` declarations keep their existing spelling. See [migration](MIGRATION.md) for the optional 2.1 setup and upgrading from 1.x or RC.1. There are no external package dependencies, build plugins, generated sources or binary targets.
+
+For related approaches in Swift, see [Resolver](https://github.com/hmlongco/Resolver) for type-based `@Injected` properties, [Factory](https://github.com/hmlongco/Factory) for key-path injection and [swift-dependencies](https://github.com/pointfreeco/swift-dependencies) for scoped dependency overrides.
 
 ## Installation
 
 Open `Package.swift` in Xcode or use `.package(path: "../Injector")` in SwiftPM. Link `.product(name: "Injector", package: "Injector")` to targets that assemble services. Add `.product(name: "InjectorUI", package: "Injector")` to targets using [`@Injected`](#property-injection).
 
-Add `.package(url: "https://github.com/AndreKuts/Injector.git", from: "2.0.0")` to accept compatible 2.x releases. Use `exact: "2.0.0"` to pin the [first stable 2.x release](https://github.com/AndreKuts/Injector/releases/tag/2.0.0). Test the versioned dependency with your other packages before deployment.
+Add `.package(url: "https://github.com/AndreKuts/Injector.git", from: "2.1.0")` to accept compatible 2.x releases. Use `exact: "2.1.0"` to pin [Injector 2.1.0](https://github.com/AndreKuts/Injector/releases/tag/2.1.0). Test the versioned dependency with your other packages before deployment.
 
 **Link one copy of each module per process** when sharing registry or assembly state. Embedding separate static copies in two dynamic frameworks gives each its own registry and property context. A missing binding may go unnoticed by the other framework's assembly. See [SDK integration and diagnostics](RELEASE.md#multiple-frameworks).
 
@@ -82,7 +84,9 @@ final class StoreHeader {
     }
 }
 
-InjectorRegistry.inject(Profile())
+try InjectorRegistry.configure { registry in
+    try registry.register(Profile())
+}
 let header = StoreHeader()
 precondition(header.title == "North Books")
 let checkedTitle = try header.checkedTitle()
@@ -96,7 +100,9 @@ When the property declares a protocol, specify its type during registration. Swi
 
 ```swift
 let publicCatalog: any Catalog = LocalCatalog()
-InjectorRegistry.inject(publicCatalog, as: (any Catalog).self)
+try InjectorRegistry.configure { registry in
+    try registry.register(publicCatalog, as: (any Catalog).self)
+}
 struct CatalogHeader {
     @Injected var catalog: any Catalog
 }
@@ -104,11 +110,34 @@ precondition(CatalogHeader().catalog.title() == "Reading list")
 InjectorRegistry.reset()
 ```
 
-Keyless `@Injected` requires a `Sendable` value. It caches the first successful result per property. Concurrent reads of one property share a single attempt, including its error. A later read can retry a failure. Copies of a value containing the wrapper share that property's cache. Each loaded copy of `InjectorUI` has one synchronized registry. Replacement or `reset()` affects future lookups. Previously read properties keep their cached values. Register services before the first read and keep account data in a separate scope.
+Outside checked factories, keyless `@Injected` caches the first successful result per property. Concurrent reads of one property share a single attempt, including its error. A later read can retry a failure. Copies of a value containing the wrapper share that property's cache. Each loaded copy of `InjectorUI` has one synchronized registry. Replacement or `reset()` affects future lookups. Previously read properties keep their cached values. Register services before the first read and keep account data in a separate scope.
+
+### Immutable registries and checked factories
+
+`InjectorRegistry.configure` starts an empty builder and installs the complete snapshot in one operation when the closure succeeds. A thrown error leaves the previous registry active. To build locally, use `RegistryBuilder` and pass the result of `build()` to `Injected(using:)` or `InjectorRegistry.register`.
+
+```swift
+var setup = RegistryBuilder()
+try setup.register(LocalCatalog(), as: (any Catalog).self)
+try setup.register(for: .factory) { source in
+    Library(catalog: try source.extractThrows())
+}
+let liveRegistry = setup.build()
+let localLibrary = Injected<Library>(using: liveRegistry)
+let localTitle = try localLibrary.projectedValue.get().catalog.title()
+precondition(localTitle == "Reading list")
+```
+
+- A type has a singleton slot and a factory slot. `.both` claims both atomically. Optional layers use the same base type. A duplicate throws `RegistryError.duplicateRegistration` before evaluating the expression. Use `replacing: true` to change selected slots intentionally.
+- `register(value)` and `register(for: .singleton)` evaluate immediately, using earlier entries. Configure their inputs first. A replacement leaves previously created objects intact. Rebuild dependents if the inputs they already hold must change. A nil singleton throws `InjectionError.invalidValue`.
+- A `.factory` runs on lookup with the requesting snapshot. `.both` runs once at registration and again for explicit factory lookups. Nested synchronous calls to `InjectorRegistry.resolve()` use the same snapshot, including during a concurrent replacement. Use the supplied `source` to make this dependency explicit.
+- A keyless property initialized inside a checked factory binds immediately. A missing required service fails the owner before return. An absent optional slot yields nil. Errors from a registered factory propagate, including a missing dependency deeper in the call chain. An explicitly supplied injector via `using:` takes precedence.
+- Creating a keyed property without an explicit graph in a checked factory throws `InjectionError.missingContext` at the factory boundary. Construct account owners in `scope.inject` or a graph factory. Checks apply during synchronous construction. They cannot inspect a prebuilt object, a deferred initializer or another task. Read a direct property only after construction succeeds.
+- A built injector has `isFrozen == true`. Calls to `inject` or `eject` on it, including the global `InjectorRegistry.inject` shorthand while it is active, violate a precondition. Call `configure` again or install another whole registry. `reset()` removes the active reference. Editing a builder never mutates snapshots it has already produced.
 
 ### The 1.3 registration style
 
-For factories, protocol implementations and explicit lifetimes, configure a `DependencyInjector` and register it once.
+For a mutable 2.0-style registry with last-write-wins registrations, configure a `DependencyInjector` and register it once. This path keeps the original unchecked factory behavior.
 
 ```swift
 let dependencies = DependencyInjector()
@@ -130,7 +159,7 @@ InjectorRegistry.reset()
 
 An eager `.singleton` must be non-nil. A `.factory` runs on each direct extraction or the first successful read of each property. Registering `.both` supplies both forms. The default lookup prefers the singleton. Select a factory explicitly with `@Injected(.factory)`. Use `extractThrows()` for fallible dependencies inside a factory. For independent tests, `Injected(using: dependencies)` binds to a local injector weakly. Keep that injector alive until the first successful read.
 
-Factories are `@Sendable` and run outside registry locks. Different properties or direct extractions can invoke a factory concurrently. An in-flight lookup can finish with the registration it observed before a replacement. Keep factories short. Synchronous readers wait for a pending construction. Injector detects cycles between its own waiting properties. External locks, dispatch calls and arbitrary waits are outside that check. Use an `AsyncProvider` for slow or asynchronous work.
+Factories are `@Sendable` and run outside registry locks. Different properties or direct extractions can invoke a factory concurrently. An in-flight lookup can finish with the registration it observed before a replacement. Each nested lookup selects its own registration. Changing an active table can mix old and new settings in one service. Finish configuration before publishing a registry. If a change is essential, configure a separate injector, replace the whole registry with `register`, then recreate affected owners. Use the factory's `source` argument for nested lookups and keep related settings together in one immutable value. Keep factories short. Synchronous readers wait for a pending construction. Injector detects cycles between its own waiting properties. External locks, dispatch calls and arbitrary waits are outside that check. Use an `AsyncProvider` for slow or asynchronous work.
 
 The registry uses the declared result type at runtime. Specify protocol types explicitly and require `Sendable` in their declaration. Swift can erase marker protocols and Objective-C generic arguments. Use keys for distinctions between erased types. See [integration boundaries](SECURITY.md#integration-boundaries).
 
@@ -153,9 +182,18 @@ let title = model.title()
 precondition(title == "Reading list")
 ```
 
-The explicit property type selects direct access. Each keyed property resolves once during construction. A missing key never falls back to the registry. A graph factory binds properties using its own resolver, including the restricted resolver supplied to singleton factories. A failed binding makes assembly throw before returning or caching the owner.
+The explicit property type selects direct access. Each keyed property resolves once during construction. A missing key never falls back to the registry. A graph factory binds properties using its own resolver, including the restricted resolver supplied to singleton factories. A failed binding created in the active graph frame makes assembly throw before returning or caching the owner. This check cannot inspect an existing object, a deferred initializer or an object built in a registry factory.
 
-**Read a direct property only after successful assembly.** Construct the owner inside `try scope.inject { ... }` or a registered graph factory. An initializer that needs the value immediately can use `try $catalog.get()` in a throwing initializer. The projection reports `InjectionError.missingContext` outside assembly. Direct access to an unbound value traps because Swift's property wrapper getter cannot throw. To keep the throwing accessor, omit the type annotation and use `try catalog()`.
+**Read a direct property only after successful assembly.** A direct read of an unbound property traps. Use a throwing initializer to check the binding before starting work.
+
+| Keyed declaration | Check in the initializer | Read after assembly |
+|---|---|---|
+| `@Injected(Keys.catalog) var catalog: any Catalog` | `try $catalog.get()` | `catalog.title()` |
+| `@Injected(Keys.catalog) var catalog` | `try catalog()` | `try catalog().title()` |
+
+With an inferred type, `$catalog.get()` returns the accessor. Calling the accessor checks the binding. Both checks in the middle column throw `InjectionError.missingContext` when the property was initialized outside assembly.
+
+Create the owner with `try scope.inject { ... }` or directly in a graph factory. Registry factories deliberately have no ambient session context. A mutable registry factory can still return an unbound owner to a graph. The 2.1 checked registry rejects the missing context before returning it. When combining both forms, let the graph construct the owner and obtain only app-wide services from the registry.
 
 Keep `inject` limited to synchronous construction in the resolver's isolation domain. A closed scope rejects the call before the closure runs. The innermost call selects the scope for properties initialized during the closure. Nested calls restore the previous scope even on error. The scope does not propagate to other threads, other tasks (including `Task.immediate` and `Task.immediateDetached`) or app registry factories. Create the model before passing it to a deferred UI builder. For logout-sensitive work, inject a service backed by a scoped session provider.
 
@@ -171,7 +209,7 @@ The [SwiftUI example and tests](Tests/InjectorTests/SwiftUIIntegrationTests.swif
 
 The public storefront is shared. Each signed-in account supplies its own identifier. Construct each service in its scope, then pass the service to a task. Each property carries the resolved value. The resolver stays with the session owner.
 
-The service below owns its state in an actor. The Swift 6.2 example uses `nonisolated` on the account and its keys so they are also available in targets with default MainActor isolation. Omit those modifiers in a target with nonisolated defaults.
+The service below owns its state in an actor. The Swift 6.2 example uses `nonisolated` on the account and its keys so they are also available in targets with default MainActor isolation. Omit those modifiers in a target with nonisolated defaults. In a synchronous actor initializer, check the stored wrapper (`_account.projectedValue`) before publishing `self`. Swift isolates the computed `$account` property to the actor. Ordinary struct and class initializers can use `$account.get()`.
 
 ```swift
 nonisolated struct Account: Sendable { let id: String }
@@ -184,19 +222,24 @@ actor ReceiptService {
     @Injected private var store: Profile
     @Injected(AccountKeys.account) private var account: Account
 
+    init() throws {
+        _ = try _account.projectedValue.get()
+        _ = try _store.projectedValue.get()
+    }
+
     func heading() -> String {
         store.name() + " · " + account.id
     }
 }
 
-InjectorRegistry.inject(Profile())
+try InjectorRegistry.configure { try $0.register(Profile()) }
 let accounts = ContainerBuilder()
 try accounts.registerScopeInput(AccountKeys.account)
 let accountRoot = accounts.build()
 let alice = try accountRoot.makeScope(with: AccountKeys.account, value: Account(id: "Alice"))
 let bob = try accountRoot.makeScope(with: AccountKeys.account, value: Account(id: "Bob"))
-let first = try alice.inject { ReceiptService() }
-let second = try bob.inject { ReceiptService() }
+let first = try alice.inject { try ReceiptService() }
+let second = try bob.inject { try ReceiptService() }
 let task = Task.detached { await first.heading() }
 let firstTitle = await task.value
 let secondTitle = await second.heading()
@@ -222,6 +265,34 @@ A retained service keeps the account it received. Closing a scope cannot erase a
 | `registerScopeInput` | Explicitly bound at scope creation                    | Reference released, caller owns the input             |
 
 Keep the builder, graph and related resolvers in one isolation domain, for example `MainActor`. Only resolved `Sendable` values, actors and providers should cross tasks. Do not keep a resolver inside its own cached service. A singleton receives a restricted, non-owning view. Scoped reads and scope creation fail from this view, even through a nested factory or later callback. Calls to `close()` on the borrowed view do nothing. A separate resolver or mutable object captured by application code is outside this boundary.
+
+**Choose a lifetime for the whole owner.** A singleton can keep a lazy property long after the factory returns. If its first read constructs a keyed owner in account A's context, a later login B can see A's stored value. The singleton's restricted resolver only controls calls through that resolver. Keep session state in a scoped owner or pass it to a method as an argument.
+
+```swift
+@MainActor
+final class SessionDirectory {
+    struct Entry {
+        @Injected(AccountKeys.account) var account: Account
+    }
+    lazy var current = Entry()
+}
+
+let directory = DependencyKey<SessionDirectory>()
+let displayName = DependencyKey<String>()
+try accounts.register(directory, lifetime: .scoped) { _ in SessionDirectory() }
+try accounts.register(displayName) { resolver in
+    let owner = try resolver.resolve(directory)
+    return try owner.current.$account.get().id
+}
+let directoryRoot = accounts.build()
+for id in ["Alice", "Bob"] {
+    let login = try directoryRoot.makeScope(with: AccountKeys.account, value: Account(id: id))
+    let name = try login.resolve(displayName)
+    precondition(name == id)
+    await login.close()
+}
+await directoryRoot.close()
+```
 
 ## Start and close a session
 
@@ -259,9 +330,11 @@ await root.close()
 
 The session owner must explicitly call `await scope.close()` on logout. Closing rejects new lookups and scope creation immediately. If a callback starts logout during a synchronous factory or assembly, the interrupted `resolve`, `resolveIfPresent` or `inject` throws `scopeClosed`. The closed cache cannot accept a late result. Every call to `close()` waits for the same cleanup, including scoped resources returned by factories still on the stack. Other scopes and graph singletons remain independent.
 
+If a scoped factory returns a resource and a keyed binding then fails, the scope starts invalidating the rejected resource without caching it. `await scope.close()` waits for this cleanup too. Return a fresh object on retry. Reusing a rejected reference produces `invalidValue`. An alias of an already cached resource leaves its original owner in charge. If the factory itself throws before returning, the factory is responsible for its own partial work.
+
 Return a fresh `AsyncProvider<Value>.Session` directly from each scoped resource factory. Give clients only its `provider`. A custom resource can conform to `ScopeResource`. Its `invalidate()` should be idempotent and independent of other cleanup. Closure does not traverse fields of arbitrary objects or invalidate inputs, transients, singleton services or caller-owned instances. If a provider is wrapped in another value, register the owner separately or forward invalidation from the wrapper.
 
-Give every resource a single owner. To expose the same service through a protocol, use a forwarding factory for the additional key. A scope invalidates the same class or actor instance once even if multiple scoped keys refer to it. Value resources are invalidated per scoped registration, so copies that share storage can receive concurrent calls. Never wait for the parent scope inside `invalidate()`.
+Give every resource a single owner. A class or actor supplied as an input stays caller-owned even when a scoped factory returns it through a protocol. For a value resource, a copy has no reference identity that would let the scope detect the alias. Use `.factory` for forwarding an input. To expose the same service through a protocol, use a forwarding factory for the additional key. A scope invalidates the same class or actor instance once even if multiple scoped keys refer to it. Value resources are invalidated per scoped registration, so copies that share storage can receive concurrent calls. Never wait for the parent scope inside `invalidate()`.
 
 ```swift
 protocol DocumentStore: Sendable {}
@@ -315,9 +388,9 @@ Invalidation rejects pending and future calls, clears cached state and requests 
 
 `resolveIfPresent` returns nil only when the requested key is absent. A declared nil instance or input fails immediately. A factory returning a declared nil fails at lookup. An Optional deliberately boxed in `Any` or a protocol stays a payload. Prefer a domain-specific result for meaningful absence.
 
-Synchronous lookups share one limit of `Resolver.maximumFactoryDepth` (32) simultaneous factory calls on a thread across graphs and registries. The next lookup fails with `depthLimitExceeded`. A graph factory wraps an `InjectionError` as `factoryFailed` and preserves the cause in `underlyingError`. This limit covers lookup calls. It cannot bound recursion in application code, including eager registration. Independent previously created scopes can refer to each other's scoped values. Reentry through a newly created scope is rejected.
+Synchronous lookups share one limit of `Resolver.maximumFactoryDepth` (32) simultaneous factory calls on a thread across graphs and registries. The next lookup fails with `depthLimitExceeded`. A graph factory wraps an `InjectionError` as `factoryFailed` and preserves the cause in `underlyingError`. This limit covers lookup calls. It cannot bound recursion in application code, including eager registration. Independent previously created scopes can refer to each other's scoped values. A recursive lookup of the same `.factory` key is rejected even through a different existing scope. Use another key or a plain function for a fallback. Reentry through a newly created scope is rejected.
 
-Catch `ResolutionError` and branch on `kind`. The default description and `path` contain local service, scope and attempt numbers. For example, `missingRegistration: service#1@scope#1 → service#2@scope#1`. Treat `steps`, `file`, `line` and `underlyingError` as private context. Use approved fields such as `kind.rawValue` in telemetry. Injector sends no telemetry.
+Catch `ResolutionError` and branch on `kind`. The default description and `path` contain local service, scope and attempt numbers. For example, `missingRegistration: service#1@scope#1 → service#2@scope#1`. Treat `steps`, `file`, `line` and `underlyingError` as private context. Use approved fields such as `kind.rawValue` in telemetry. Reflection such as `dump(error)` or `dump(model)` can include the private context or bound service. Prefer a list of explicitly approved fields. Injector sends no telemetry.
 
 ## Run the examples
 

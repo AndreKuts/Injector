@@ -24,6 +24,7 @@ git -C Injector.git fetch --quiet ../Injector HEAD:refs/tags/2.0.0
 url="$(python3 -c 'from pathlib import Path; print(Path("Injector.git").resolve().as_uri())')"
 
 mkdir -p Feature/Sources/Feature App/Sources/App
+cp "$root/Scripts/Fixtures/RegistryCopy.swift" App/Sources/App/
 cat > Feature/Sources/Feature/Feature.swift <<'SWIFT'
 import Injector
 public func makeBuilder() -> ContainerBuilder { ContainerBuilder() }
@@ -32,13 +33,16 @@ cat > App/Sources/App/main.swift <<'SWIFT'
 import Feature
 import Injector
 let builder = makeBuilder()
-let key = DependencyKey<Int>()
+let key = Int.self
 try builder.register(key, instance: 42)
 let answer = try builder.build().resolve(key)
 precondition(answer == 42)
+checkRegistryCopies()
 SWIFT
 
 configure_dependencies() {
+    local ui=''
+    if [[ "$2" == 2.* ]]; then ui=', .product(name: "InjectorUI", package: "Injector")'; fi
     cat > Feature/Package.swift <<EOF
 // swift-tools-version: 6.2
 import PackageDescription
@@ -52,7 +56,7 @@ EOF
 import PackageDescription
 let package = Package(name: "App", platforms: [.macOS(.v13)],
     dependencies: [.package(path: "../Feature"), .package(url: "$url", from: "$2")],
-    targets: [.executableTarget(name: "App", dependencies: ["Feature", "Injector"])])
+    targets: [.executableTarget(name: "App", dependencies: ["Feature", "Injector"$ui])])
 EOF
 }
 
@@ -78,13 +82,24 @@ cat conflict.log
 grep -Fq '1.3.0' conflict.log
 grep -Fq '2.0.0' conflict.log
 
+configure_dependencies 1.3.0 1.3.0
+"${swift_tool[@]}" run --package-path App --disable-dependency-cache -c release App
+check_pin 1.3.0 "$old"
+mkdir -p baseline/App baseline/Feature
+cp -R App/{Package.swift,Package.resolved,Sources} baseline/App/
+cp -R Feature/{Package.swift,Sources} baseline/Feature/
+
+echo "Testing the current sources under a temporary local 2.0.0 tag"
 configure_dependencies 2.0.0 2.0.0
+sed 's/let key = Int.self/let key = DependencyKey<Int>()/' App/Sources/App/main.swift > upgraded.swift
+mv upgraded.swift App/Sources/App/main.swift
 "${swift_tool[@]}" run --package-path App --disable-dependency-cache -c release -Xswiftc -warnings-as-errors App
 check_pin 2.0.0 "$candidate"
 
-# The former consumer uses the 1.x API. Revert the app code and both manifest requirements together.
-configure_dependencies 1.3.0 1.3.0
-sed 's/let key = DependencyKey<Int>()/let key = Int.self/' App/Sources/App/main.swift > previous.swift
-mv previous.swift App/Sources/App/main.swift
-"${swift_tool[@]}" run --package-path App --disable-dependency-cache -c release App
+# Restore both manifests and the saved application lockfile with fresh build products.
+cp -R baseline/App/. App/
+cp -R baseline/Feature/. Feature/
+"${swift_tool[@]}" run --package-path App --scratch-path "$work/rollback" --disable-dependency-cache \
+    --force-resolved-versions -c release App
+cmp baseline/App/Package.resolved App/Package.resolved
 check_pin 1.3.0 "$old"

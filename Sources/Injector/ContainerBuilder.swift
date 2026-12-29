@@ -44,7 +44,8 @@ public final class ContainerBuilder {
     ///
     /// Singleton factories receive a restricted view with no access to session state.
     /// A scoped factory transfers ownership of its result to the scope. Return a fresh
-    /// `ScopeResource` per scope to receive automatic invalidation on close.
+    /// `ScopeResource` per scope. A failed binding after return starts cleanup of a rejected
+    /// resource. If the factory itself throws, it owns cleanup of its partial work.
     /// - Throws: `ResolutionError` if the same key was already registered without replacement.
     public func register<Value>(
         _ key: DependencyKey<Value>,

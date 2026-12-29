@@ -5,7 +5,7 @@ permissions:
   contents: read
 
 env:
-  INJECTOR_VERSION: "2.0.0"
+  INJECTOR_VERSION: "2.1.0"
 
 jobs:
   compatibility:
@@ -135,18 +135,23 @@ jobs:
               2>&1 | tee "$REPORT/$name.log"
             xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/$name.xcresult" \
               > "$REPORT/$name-tests.json"
+            xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/$name.xcresult" \
+              > "$REPORT/$name-cases.json"
           }
           run_simulator_tests ios NO
           run_simulator_tests tsan YES
           bundle="$RUNNER_TEMP/ios-build/Build/Products/Debug-iphonesimulator/InjectorTests.xctest"
           xcrun otool -L "$bundle/InjectorTests" | grep -F libclang_rt.tsan_iossim | tee "$REPORT/tsan-runtime.txt"
           python3 Scripts/ios_simulator.py --summary "$REPORT/ios-tests.json" \
-            --sanitized "$REPORT/tsan-tests.json" | tee -a "$GITHUB_STEP_SUMMARY"
+            --sanitized "$REPORT/tsan-tests.json" --cases "$REPORT/ios-cases.json" \
+            --sanitized-cases "$REPORT/tsan-cases.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - run: xcrun swift run --package-path Examples Client
       - name: Check both products as a versioned external dependency
         run: bash Scripts/check-client.sh "$INJECTOR_VERSION" 2>&1 | tee "$REPORT/client.log"
       - name: Check transitive SwiftPM constraints, upgrade and rollback
         run: bash Scripts/check-migration.sh 2>&1 | tee "$REPORT/migration.log"
+      - name: Exercise the shipped 2.0.0 client and restore its pinned revision
+        run: bash Scripts/check-upgrade.sh 2>&1 | tee "$REPORT/upgrade.log"
       - name: Run Release benchmarks and retain the measurements
         run: |
           echo '### Injector Release benchmarks' >> "$GITHUB_STEP_SUMMARY"

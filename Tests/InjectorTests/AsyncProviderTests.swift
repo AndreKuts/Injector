@@ -171,6 +171,13 @@ extension AsyncProviderTests {
             return count
         }
         let first = Task { try await provider() }
+        let timeout = Task {
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+            Issue.record("The only waiter could not leave the pending attempt.")
+            signal.finish()
+            release.finish()
+        }
+        defer { timeout.cancel() }
         for await _ in started {}
         first.cancel()
         await #expect(throws: CancellationError.self) { try await first.value }

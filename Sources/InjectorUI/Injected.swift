@@ -54,7 +54,8 @@ public struct Injected<Value: Sendable>: Sendable {
         }
     }
 
-    /// Use `try $account.get()` during initialization or to handle a missing context.
+    /// For a typed property, check `try $account.get()` during initialization.
+    /// For an inferred keyed property the projection returns the accessor. Use `try account()`.
     public var projectedValue: Result<Value, any Error> {
         switch binding {
         case .key(let result): return result
@@ -62,14 +63,16 @@ public struct Injected<Value: Sendable>: Sendable {
         }
     }
 
-    /// Consults the app registry until the first successful lookup. Concurrent reads share one attempt.
+    /// Binds to the current snapshot during checked factory construction.
+    /// Elsewhere, concurrent reads share the first successful lookup.
     public init(_ strategy: InjectingType = .both) {
-        self.init(strategy, lookup: { InjectorRegistry.resolve() })
+        binding = Self.registryBinding(strategy, local: nil)
     }
 
-    /// Uses only this injector, held weakly until a successful lookup.
+    /// Uses only this injector. Outside checked construction, it is held weakly
+    /// until the first successful lookup.
     public init(_ strategy: InjectingType = .both, using injector: DependencyInjector) {
-        self.init(strategy, lookup: { [weak injector] in injector })
+        binding = Self.registryBinding(strategy, local: injector)
     }
 
     /// Binds the explicitly declared property type in the current scope or graph factory.
@@ -84,9 +87,26 @@ public struct Injected<Value: Sendable>: Sendable {
         binding = .key(.success(InjectedValue(result: result)))
     }
 
-    private init(_ strategy: InjectingType, lookup: @escaping @Sendable () -> DependencyInjector?) {
+    private static func registryBinding(
+        _ strategy: InjectingType,
+        local: DependencyInjector?
+    ) -> Binding<Value> {
+        if let result: Result<Value, any Error> = FactoryStack.current.bindRegistry({ source in
+            guard let registry = local ?? (source as? DependencyInjector) else {
+                throw InjectionError.missingRegistry
+            }
+            return try registry.lookup(from: strategy, allowMissingOptional: true)
+        }) {
+            return .registry { try result.get() }
+        }
+        let lookup: @Sendable () -> DependencyInjector?
+        if let local {
+            lookup = { [weak local] in local }
+        } else {
+            lookup = { InjectorRegistry.resolve() }
+        }
         let cache = PropertyCache<Value>()
-        binding = .registry {
+        return .registry {
             try cache.value {
                 guard let injector = lookup() else { throw InjectionError.missingRegistry }
                 return try injector.extractThrows(from: strategy)
